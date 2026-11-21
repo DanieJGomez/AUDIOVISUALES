@@ -1,25 +1,15 @@
 import { MEETINGS, getMeetingLabel } from './meetings.js';
 import { findScheduleAssignmentConflicts } from './assignment-conflicts.js';
 import {
-    readData,
-    subscribeToConnection,
-} from './database.js';
-import { cameraConePath, normalizeAngle } from './camera-orientation.js';
-import {
-    signInWithGoogleUser,
-    signOutUser,
-    subscribeToAuthState,
-} from './auth.js';
-import {
-    saveScheduleIfUnchanged,
-    saveScheduleProjectionIfUnchanged,
-    publishScheduleProjectionIfUnchanged,
-    initializePublicMembersIfMissing,
-    normalizePublicMembers,
-    subscribeToPublicMembers,
-    subscribeToPublicSchedule,
-    subscribeToSchedule,
-} from './scheduling.js';
+    CAMERA_CONE_HALF_ANGLE,
+    CAMERA_CONE_RANGE,
+    CAMERA_ZOOM_DEFAULT,
+    CAMERA_ZOOM_MAX,
+    CAMERA_ZOOM_MIN,
+    cameraConePath,
+    cameraZoomHalfAngle,
+    normalizeAngle,
+} from './camera-orientation.js';
 
 const roles = [
     {
@@ -85,39 +75,22 @@ function cloneAssignments(source) {
 
 let state = {
     assignments: cloneAssignments(initial),
-    people: [],
+    people: [...PREDEFINED_PEOPLE],
     tasks: []
 };
-let sharedPeople = [];
 
 const $ = id => document.getElementById(id);
 if (!$('serviceDate').value) {
     const today = new Date();
     $('serviceDate').value = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 }
-let selectedRole = 'mainCamera';
-let currentUser = null;
-let isEditor = false;
-let scheduleUnsubscribe = null;
-let projectionUnsubscribe = null;
-let scheduleBaseline = null;
-let projectionBaseline = null;
-let latestRemoteSchedule = null;
 let scheduleDirty = false;
-let scheduleConflict = false;
-let scheduleReadReady = false;
-let projectionReadReady = false;
-let membersReadReady = false;
-let isSaving = false;
-let isAdmin = false;
-let localTestMode = false;
-let authCheckSequence = 0;
-let databaseOnline = false;
+let localTestMode = true;
 let activeRoute = null;
 let legacySavedDate = '';
 const routeDrafts = new Map();
 const LOCAL_TEST_SCHEDULES_KEY = 'cmbAvLocalTestSchedules';
-let localTestPeople = [...PREDEFINED_PEOPLE];
+const localTestPeople = [...PREDEFINED_PEOPLE];
 
 const arrivalHour = $('arrivalHour');
 const arrivalMinute = $('arrivalMinute');
@@ -191,18 +164,7 @@ function selectedRoute() {
 }
 
 function canEditSchedule() {
-    return localTestMode || (isEditor && databaseOnline && membersReadReady
-        && scheduleReadReady && projectionReadReady && !scheduleConflict && !isSaving);
-}
-
-function stableJson(value) {
-    if (Array.isArray(value)) return JSON.stringify(value.map((item) => JSON.parse(stableJson(item))));
-    if (value && typeof value === 'object') {
-        return JSON.stringify(Object.fromEntries(
-            Object.keys(value).sort().map((key) => [key, JSON.parse(stableJson(value[key]))])
-        ));
-    }
-    return JSON.stringify(value);
+    return localTestMode;
 }
 
 function currentAssignmentConflicts() {
@@ -232,19 +194,16 @@ function updateEditorControls() {
     const enabled = canEditSchedule();
     const conflicts = currentAssignmentConflicts();
     updateAssignmentConflictStatus(conflicts);
-    document.body.classList.toggle('public-view', !isEditor && !localTestMode);
+    document.body.classList.toggle('public-view', !localTestMode);
     [
         'arrivalHour', 'arrivalMinute', 'arrivalPeriod', 'dress',
         'generalNotes', 'saveBtn', 'resetBtn', 'extraTask', 'extraTaskAssignee', 'addTask'
     ].forEach((id) => { $(id).disabled = !enabled; });
     $('saveBtn').disabled = !enabled || conflicts.length > 0;
     document.querySelectorAll('#tasks input').forEach((input) => { input.disabled = !enabled; });
-    $('publishScheduleBtn').classList.toggle('hidden', !isAdmin);
-    $('publishScheduleBtn').disabled = !isAdmin || !databaseOnline || !scheduleReadReady
-        || !projectionReadReady || !scheduleBaseline || scheduleDirty || isSaving || scheduleConflict;
-    $('saveBtn').textContent = enabled
-        ? localTestMode ? 'Guardar borrador local' : 'Guardar para todos'
-        : isEditor ? 'Esperando conexión y lectura' : 'Inicia sesión para editar';
+    $('publishScheduleBtn').classList.add('hidden');
+    $('publishScheduleBtn').disabled = true;
+    $('saveBtn').textContent = enabled ? 'Guardar borrador local' : 'Revisa las asignaciones';
 }
 
 function scheduleRecord(route = selectedRoute()) {
@@ -346,24 +305,6 @@ function applyScheduleRecord(record) {
     updateEditorControls();
 }
 
-function applyPublicProjection(projection) {
-    const route = selectedRoute();
-    const assignments = projection?.published === true && projection.assignments
-        && typeof projection.assignments === 'object'
-        ? { ...projection.assignments }
-        : {};
-    state.assignments = { ...state.assignments, [route.meeting]: assignments };
-    state.tasks = projection?.published === true && Array.isArray(projection.tasks)
-        ? [...projection.tasks]
-        : [];
-    $('generalNotes').value = '';
-    $('dress').value = '';
-    renderTasks(state.tasks);
-    renderAssignments();
-    renderMap();
-    updateEditorControls();
-}
-
 function updateSaveStatus(message) {
     $('saveStatus').textContent = message;
 }
@@ -371,33 +312,7 @@ function updateSaveStatus(message) {
 function markScheduleDirty() {
     if (!canEditSchedule()) return;
     scheduleDirty = true;
-    updateSaveStatus(localTestMode
-        ? 'Borrador local con cambios sin guardar; no se enviará a Firebase.'
-        : 'Hay cambios sin guardar. Se conservarán localmente al guardar.');
-}
-
-function saveLocalSnapshot(route = selectedRoute()) {
-    state.tasks = scheduleRecord(route).tasks;
-    const data = {
-        state,
-        date: route.date,
-        arrival: `${arrivalHour.value}:${arrivalMinute.value} ${$('arrivalPeriod').value}`,
-        dress: $('dress').value,
-        dressColor: currentDressColor,
-        notes: $('generalNotes').value
-    };
-
-    try {
-        const previous = localStorage.getItem('cmbAvPrototype');
-        if (previous && !localStorage.getItem('cmbAvPrototypeBackup')) {
-            localStorage.setItem('cmbAvPrototypeBackup', previous);
-        }
-        localStorage.setItem('cmbAvPrototype', JSON.stringify(data));
-        routeDrafts.set(routeKey(route), scheduleRecord(route));
-        return true;
-    } catch {
-        return false;
-    }
+    updateSaveStatus('Borrador local con cambios sin guardar.');
 }
 
 function readLocalTestData(key, fallback) {
@@ -415,7 +330,7 @@ function saveLocalTestDraft(route = selectedRoute()) {
         drafts[routeKey(route)] = scheduleRecord(route);
         localStorage.setItem(LOCAL_TEST_SCHEDULES_KEY, JSON.stringify(drafts));
         scheduleDirty = false;
-        updateSaveStatus('Borrador local guardado en este navegador. No se envió a Firebase.');
+        updateSaveStatus('Borrador local guardado en este navegador.');
         return true;
     } catch {
         updateSaveStatus('No se pudo guardar el borrador local en este navegador.');
@@ -425,7 +340,7 @@ function saveLocalTestDraft(route = selectedRoute()) {
 
 function loadLocalTestDraft(route = selectedRoute()) {
     const drafts = readLocalTestData(LOCAL_TEST_SCHEDULES_KEY, {});
-    const record = drafts?.[routeKey(route)];
+    const record = drafts?.[routeKey(route)] ?? routeDrafts.get(routeKey(route));
     state.people = [...localTestPeople];
     state.assignments = { ...state.assignments, [route.meeting]: { ...(record?.assignments || {}) } };
     state.tasks = Array.isArray(record?.tasks) ? [...record.tasks] : [];
@@ -437,122 +352,10 @@ function loadLocalTestDraft(route = selectedRoute()) {
     renderAssignments();
     renderMap();
     updateSaveStatus(record ? 'Borrador local cargado desde este navegador.' : 'Prueba local vacía. Elige personas de la lista predefinida para las asignaciones.');
-    $('cloudStatus').textContent = 'Modo de prueba local · estos datos no se leen ni se escriben en Firebase.';
+    $('cloudStatus').textContent = 'Modo independiente · los datos solo están disponibles en este navegador.';
     document.querySelectorAll('#tasks input').forEach((input) => {
         input.disabled = false;
         input.addEventListener('change', markScheduleDirty);
-    });
-}
-
-function enterLocalTestMode() {
-    if (scheduleUnsubscribe) scheduleUnsubscribe();
-    if (projectionUnsubscribe) projectionUnsubscribe();
-    scheduleUnsubscribe = null;
-    projectionUnsubscribe = null;
-    localTestPeople = [...PREDEFINED_PEOPLE];
-    state = { assignments: cloneAssignments(initial), people: [...localTestPeople], tasks: [] };
-    localTestMode = true;
-    scheduleDirty = false;
-    loadLocalTestDraft(activeRoute || selectedRoute());
-    updateEditorControls();
-}
-
-function exitLocalTestMode() {
-    if (scheduleDirty) saveLocalTestDraft(activeRoute || selectedRoute());
-    localTestMode = false;
-    state.people = [...sharedPeople];
-    scheduleDirty = false;
-    activeRoute = selectedRoute();
-    updateEditorControls();
-    watchSchedule(activeRoute);
-}
-
-function watchSchedule(route) {
-    if (localTestMode) return;
-    if (scheduleUnsubscribe) scheduleUnsubscribe();
-    if (projectionUnsubscribe) projectionUnsubscribe();
-    scheduleBaseline = null;
-    projectionBaseline = null;
-    latestRemoteSchedule = null;
-    scheduleReadReady = false;
-    projectionReadReady = false;
-    scheduleConflict = false;
-    $('reloadRemoteBtn').classList.add('hidden');
-    $('cloudStatus').textContent = `Cargando programación de ${route.date}…`;
-    updateEditorControls();
-
-    if (!isEditor) {
-        applyPublicProjection(null);
-        scheduleUnsubscribe = subscribeToPublicSchedule(route.date, route.meeting, (value) => {
-            if (!activeRoute || routeKey(activeRoute) !== routeKey(route)) return;
-            projectionBaseline = value;
-            projectionReadReady = true;
-            scheduleReadReady = true;
-            applyPublicProjection(value);
-            $('cloudStatus').textContent = value?.published === true
-                ? `Programación y tareas publicadas · ${route.date} · ${getMeetingLabel(route.meeting)}`
-                : 'Esta programación todavía no se ha publicado.';
-            updateEditorControls();
-        }, (error) => {
-            if (!activeRoute || routeKey(activeRoute) !== routeKey(route)) return;
-            scheduleReadReady = false;
-            projectionReadReady = false;
-            applyPublicProjection(null);
-            $('cloudStatus').textContent = 'No hay una vista pública disponible para esta programación.';
-            console.error('Error leyendo la proyección pública:', error);
-            updateEditorControls();
-        });
-        return;
-    }
-
-    projectionUnsubscribe = subscribeToPublicSchedule(route.date, route.meeting, (value) => {
-        if (!activeRoute || routeKey(activeRoute) !== routeKey(route)) return;
-        projectionBaseline = value;
-        projectionReadReady = true;
-        updateEditorControls();
-    }, (error) => {
-        if (!activeRoute || routeKey(activeRoute) !== routeKey(route)) return;
-        projectionReadReady = false;
-        $('cloudStatus').textContent = 'No se pudo leer el estado de publicación; la edición queda bloqueada.';
-        console.error('Error leyendo el estado de publicación:', error);
-        updateEditorControls();
-    });
-
-    scheduleUnsubscribe = subscribeToSchedule(route.date, route.meeting, (value) => {
-        if (!activeRoute || routeKey(activeRoute) !== routeKey(route)) return;
-        latestRemoteSchedule = value;
-        if (scheduleDirty && !isSaving && stableJson(value) !== stableJson(scheduleBaseline)) {
-            const localSaved = saveLocalSnapshot(route);
-            scheduleConflict = true;
-            $('reloadRemoteBtn').classList.remove('hidden');
-            $('cloudStatus').textContent = localSaved
-                ? 'Hay una versión más reciente en Firebase. Tus cambios locales se conservaron en este dispositivo.'
-                : 'Hay una versión más reciente en Firebase y no se pudo crear una copia local. No se sobrescribieron datos.';
-            updateEditorControls();
-            return;
-        }
-
-        scheduleBaseline = value;
-        scheduleReadReady = true;
-        if (value) {
-            applyScheduleRecord(value);
-            routeDrafts.set(routeKey(route), scheduleRecord(route));
-            $('cloudStatus').textContent = `Programación compartida cargada · ${route.date} · ${getMeetingLabel(route.meeting)}`;
-        } else {
-            const localDraft = routeDrafts.get(routeKey(route));
-            applyScheduleRecord(localDraft || null);
-            $('cloudStatus').textContent = localDraft
-                ? 'No hay una versión compartida; se conservó la copia local de esta programación.'
-                : 'Aún no hay una versión compartida; se muestran los datos de ejemplo.';
-        }
-        scheduleConflict = false;
-        updateEditorControls();
-    }, (error) => {
-        if (!activeRoute || routeKey(activeRoute) !== routeKey(route)) return;
-        scheduleReadReady = false;
-        $('cloudStatus').textContent = 'No se pudo leer Firebase; se conserva la copia local. Revisa las reglas públicas.';
-        updateEditorControls();
-        console.error('Error leyendo programación de Firebase:', error);
     });
 }
 
@@ -577,159 +380,14 @@ function changeScheduleRoute() {
             $('meeting').value = activeRoute.meeting;
             return;
         }
-        if (localTestMode) saveLocalTestDraft(activeRoute);
-        else saveLocalSnapshot(activeRoute);
+        saveLocalTestDraft(activeRoute);
     }
 
     scheduleDirty = false;
     activeRoute = nextRoute;
-    if (localTestMode) {
-        loadLocalTestDraft(activeRoute);
-        updateEditorControls();
-        return;
-    }
-    watchSchedule(activeRoute);
-    renderAssignments();
-    renderMap();
+    loadLocalTestDraft(activeRoute);
+    updateEditorControls();
 }
-
-function checkEditorAuthorization(user, sequence) {
-    return Promise.all([
-        readData(`access/admins/${user.uid}`),
-        readData(`access/editors/${user.uid}`)
-    ]).then(([admin, editor]) => {
-        if (sequence !== authCheckSequence) return;
-        isAdmin = admin === true;
-        isEditor = admin === true || editor === true;
-        $('authStatus').textContent = isEditor
-            ? `Sesión de edición autorizada: ${user.email || user.uid}`
-            : `Sesión iniciada (${user.email || user.uid}), sin autorización para editar.`;
-        updateEditorControls();
-        if (isAdmin) {
-            initializePublicMembersIfMissing(PREDEFINED_PEOPLE).catch((error) => {
-                $('cloudStatus').textContent = 'No se pudo inicializar la lista compartida de personas.';
-                console.error('Error inicializando publicData/members:', error);
-            });
-        }
-        if (activeRoute) watchSchedule(activeRoute);
-    }).catch((error) => {
-        if (sequence !== authCheckSequence) return;
-        isAdmin = false;
-        isEditor = false;
-        $('authStatus').textContent = 'No se pudo verificar el permiso del editor. La edición queda desactivada.';
-        console.error('Error verificando permisos del editor:', error);
-        updateEditorControls();
-        if (activeRoute) watchSchedule(activeRoute);
-    });
-}
-
-subscribeToPublicMembers((value) => {
-    const members = normalizePublicMembers(value);
-    if (members === null) {
-        sharedPeople = [];
-        if (!localTestMode) state.people = [];
-        membersReadReady = false;
-        $('authStatus').textContent = value === null
-            ? 'La lista compartida de personas aún no está inicializada.'
-            : 'La lista compartida de personas tiene un formato inválido.';
-        if (value !== null) {
-            console.error('Formato inválido en publicData/members:', value);
-        }
-    } else {
-        sharedPeople = members;
-        if (!localTestMode) state.people = [...sharedPeople];
-        membersReadReady = true;
-        if (!currentUser) {
-            $('authStatus').textContent = 'La consulta pública no requiere iniciar sesión.';
-        } else if (isEditor) {
-            $('authStatus').textContent = `Sesión de edición autorizada: ${currentUser.email || currentUser.uid}`;
-        }
-    }
-    renderAssignments();
-    refreshTaskAssigneeOptions();
-    updateEditorControls();
-}, (error) => {
-    membersReadReady = false;
-    $('authStatus').textContent = 'No se pudo leer la lista compartida de personas.';
-    console.error('Error leyendo publicData/members:', error);
-    updateEditorControls();
-});
-
-subscribeToAuthState((user) => {
-    currentUser = user;
-    const sequence = ++authCheckSequence;
-    $('loginBtn').classList.toggle('hidden', Boolean(user));
-    $('logoutBtn').classList.toggle('hidden', !user);
-
-    if (!user) {
-        isAdmin = false;
-        isEditor = false;
-        $('authStatus').textContent = 'La consulta pública no requiere iniciar sesión.';
-        updateEditorControls();
-        if (activeRoute) watchSchedule(activeRoute);
-        return;
-    }
-
-    isAdmin = false;
-    isEditor = false;
-    $('authStatus').textContent = 'Verificando autorización de edición…';
-    updateEditorControls();
-    if (activeRoute) watchSchedule(activeRoute);
-    checkEditorAuthorization(user, sequence);
-});
-
-$('loginForm').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    $('loginBtn').disabled = true;
-    $('authStatus').textContent = 'Iniciando sesión con Google…';
-
-    try {
-        await signInWithGoogleUser();
-    } catch (error) {
-        $('authStatus').textContent =
-            error?.code === 'auth/popup-closed-by-user'
-                ? 'Se cerró la ventana de inicio de sesión.'
-                : `No se pudo iniciar sesión: ${error?.code || 'error de autenticación'}`;
-    } finally {
-        $('loginBtn').disabled = false;
-    }
-});
-
-$('logoutBtn').addEventListener('click', async () => {
-    try {
-        await signOutUser();
-    } catch (error) {
-        $('authStatus').textContent = `No se pudo cerrar sesión: ${error?.code || 'error'}`;
-    }
-});
-
-subscribeToConnection((online) => {
-    databaseOnline = online;
-    $('connectionStatus').textContent = online
-        ? 'Conexión Realtime Database: en línea'
-        : 'Conexión Realtime Database: sin conexión';
-    updateEditorControls();
-}, () => {
-    databaseOnline = false;
-    $('connectionStatus').textContent = 'No se pudo comprobar la conexión con Firebase.';
-    updateEditorControls();
-});
-
-$('reloadRemoteBtn').addEventListener('click', () => {
-    if (!confirm('Descartar los cambios locales de esta programación y cargar la versión compartida?')) return;
-    scheduleDirty = false;
-    scheduleConflict = false;
-    scheduleBaseline = latestRemoteSchedule;
-    if (latestRemoteSchedule) {
-        applyScheduleRecord(latestRemoteSchedule);
-        $('cloudStatus').textContent = 'Se cargó la versión compartida más reciente.';
-    } else {
-        applyScheduleRecord(null);
-        $('cloudStatus').textContent = 'No hay una versión compartida; se muestran los datos de ejemplo.';
-    }
-    $('reloadRemoteBtn').classList.add('hidden');
-    updateEditorControls();
-});
 
 function assignmentsFor(key) {
     if (!state.assignments || typeof state.assignments !== 'object') {
@@ -741,7 +399,6 @@ function assignmentsFor(key) {
 
     return state.assignments[key];
 }
-
 function renderAssignments() {
     let key = meetingKey();
     const assignments = assignmentsFor(key);
@@ -787,11 +444,11 @@ function renderAssignments() {
     });
     refreshTaskAssigneeOptions();
 }
-
 const NS = 'http://www.w3.org/2000/svg';
 let selectedPost = 'mainCamera';
 let mapBuilt = false;
 const cameraOrientations = { mainCamera: -90, camera1: -150, camera2: -30 };
+const cameraZooms = { camera1: CAMERA_ZOOM_DEFAULT, camera2: CAMERA_ZOOM_DEFAULT };
 const cameraIds = new Set(Object.keys(cameraOrientations));
 
 const posts = [
@@ -886,6 +543,14 @@ function postNames(p) {
     return [...new Set(p.roles.map(r => a[r]).filter(Boolean))].join(' · ');
 }
 
+function updateCameraCone(p) {
+    if (!p.cone) return;
+    const zoom = cameraZooms[p.id];
+    const halfAngle = zoom === undefined ? CAMERA_CONE_HALF_ANGLE : cameraZoomHalfAngle(zoom);
+    p.cone.setAttribute('transform', `translate(${p.x} ${p.y}) rotate(${cameraOrientations[p.id]})`);
+    p.cone.firstElementChild.setAttribute('d', cameraConePath(CAMERA_CONE_RANGE, halfAngle));
+}
+
 function buildMap() {
     const coneLayer = el('g', { id: 'cameraCones', 'aria-hidden': 'true' });
     $('churchMap').insertBefore(coneLayer, $('posts'));
@@ -909,7 +574,9 @@ function buildMap() {
 
         if (cameraIds.has(p.id)) {
             const cone = el('g', { class: 'camera-cone', transform: `translate(${p.x} ${p.y}) rotate(${cameraOrientations[p.id]})` });
-            cone.appendChild(el('path', { d: cameraConePath(), fill: p.color, 'fill-opacity': '.16', stroke: p.color, 'stroke-opacity': '.65', 'stroke-width': 5 }));
+            const zoom = cameraZooms[p.id];
+            const halfAngle = zoom === undefined ? CAMERA_CONE_HALF_ANGLE : cameraZoomHalfAngle(zoom);
+            cone.appendChild(el('path', { d: cameraConePath(CAMERA_CONE_RANGE, halfAngle), fill: p.color, 'fill-opacity': '.16', stroke: p.color, 'stroke-opacity': '.65', 'stroke-width': 5 }));
             coneLayer.appendChild(cone);
             p.cone = cone;
         }
@@ -1042,7 +709,7 @@ function renderMap() {
 
     posts.forEach(p => {
         p.el.classList.toggle('selected', p.id === selectedPost);
-        if (p.cone) p.cone.setAttribute('transform', `translate(${p.x} ${p.y}) rotate(${cameraOrientations[p.id]})`);
+        updateCameraCone(p);
     });
 
     let h = '';
@@ -1095,6 +762,32 @@ function showMarkerDetail() {
         hint.className = 'camera-hint';
         hint.textContent = 'Cono esquemático; posición, alcance y ángulo deben calibrarse con el plano real.';
         controls.appendChild(hint);
+        b.appendChild(controls);
+    }
+
+    if (p.id === 'camera1' || p.id === 'camera2') {
+        const controls = document.createElement('div');
+        controls.className = 'camera-zoom';
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        const value = document.createElement('output');
+        const hint = document.createElement('p');
+        input.type = 'range';
+        input.min = String(CAMERA_ZOOM_MIN);
+        input.max = String(CAMERA_ZOOM_MAX);
+        input.step = '1';
+        input.value = String(cameraZooms[p.id]);
+        input.setAttribute('aria-label', `Zoom de ${p.t.join(' ')}`);
+        label.textContent = 'Zoom';
+        value.textContent = `Z${input.value}`;
+        input.addEventListener('input', () => {
+            cameraZooms[p.id] = Number(input.value);
+            value.textContent = `Z${input.value}`;
+            updateCameraCone(p);
+        });
+        hint.className = 'camera-hint';
+        hint.textContent = 'Z1: toma más abierta · Z99: toma más cerrada.';
+        controls.append(label, input, value, hint);
         b.appendChild(controls);
     }
 
@@ -1156,7 +849,7 @@ $('todayBtn').addEventListener('click', () => setServiceDate(new Date()));
     .forEach((id) => $(id).addEventListener('change', markScheduleDirty));
 $('generalNotes').addEventListener('input', markScheduleDirty);
 
-$('saveBtn').addEventListener('click', async () => {
+$('saveBtn').addEventListener('click', () => {
     const assignmentConflicts = currentAssignmentConflicts();
     updateAssignmentConflictStatus(assignmentConflicts);
     if (assignmentConflicts.length) {
@@ -1165,118 +858,11 @@ $('saveBtn').addEventListener('click', async () => {
         updateSaveStatus('No se guardó: corrige primero los conflictos indicados.');
         return;
     }
-    if (localTestMode) {
-        saveLocalTestDraft(activeRoute || selectedRoute());
-        return;
-    }
-    if (!isEditor) return;
-    if (!saveLocalSnapshot(activeRoute || selectedRoute())) {
-        updateSaveStatus('No se pudo guardar la copia local; no se envió a Firebase.');
-        return;
-    }
-    if (!canEditSchedule()) {
-        updateSaveStatus('Copia local guardada. Firebase no está listo o existe un conflicto; no se sobrescribió la versión compartida.');
-        return;
-    }
-
-    const route = activeRoute || selectedRoute();
-    if (projectionBaseline?.published === true && !confirm('Al guardar, la vista publica pasara a no publicada. Un administrador tendra que aprobarla de nuevo. Continuar?')) return;
-    const payload = {
-        ...(scheduleBaseline && typeof scheduleBaseline === 'object' ? scheduleBaseline : {}),
-        ...scheduleRecord(route),
-        updatedAt: new Date().toISOString(),
-        updatedBy: currentUser.uid
-    };
-    isSaving = true;
-    updateEditorControls();
-    updateSaveStatus('Guardando en Firebase…');
-    try {
-        if (projectionBaseline?.published === true) {
-            const unpublished = await saveScheduleProjectionIfUnchanged(
-                route.date, route.meeting, scheduleBaseline, projectionBaseline
-            );
-            if (!unpublished.committed) {
-                projectionBaseline = unpublished.snapshot.exists() ? unpublished.snapshot.val() : null;
-                $('cloudStatus').textContent = 'La proyeccion cambio antes del guardado. No se modifico la fuente privada; revisa y reintenta.';
-                updateSaveStatus('No se guardo: la publicacion cambio en paralelo.');
-                return;
-            }
-            projectionBaseline = unpublished.snapshot.val();
-        }
-        const result = await saveScheduleIfUnchanged(route.date, route.meeting, payload, scheduleBaseline);
-        if (!result.committed) {
-            latestRemoteSchedule = result.snapshot.exists() ? result.snapshot.val() : null;
-            scheduleConflict = true;
-            $('reloadRemoteBtn').classList.remove('hidden');
-            $('cloudStatus').textContent = 'Otra persona guardó una versión más reciente. No se sobrescribieron sus cambios.';
-            updateSaveStatus('Conflicto detectado. Recarga la versión compartida o conserva tu copia local.');
-            return;
-        }
-        scheduleBaseline = result.snapshot.val();
-        latestRemoteSchedule = scheduleBaseline;
-        routeDrafts.set(routeKey(route), scheduleBaseline);
-        try {
-            const projectionResult = await saveScheduleProjectionIfUnchanged(
-                route.date, route.meeting, scheduleBaseline, projectionBaseline
-            );
-            if (!projectionResult.committed) {
-                $('cloudStatus').textContent = 'La fuente privada se guardo, pero la proyeccion publica cambio en paralelo. No se reemplazo; vuelve a guardar para reintentar.';
-                updateSaveStatus('Guardado privado confirmado; falta sincronizar la proyeccion publica.');
-                scheduleDirty = false;
-                return;
-            }
-            projectionBaseline = projectionResult.snapshot.val();
-        } catch (projectionError) {
-            $('cloudStatus').textContent = 'La fuente privada se guardo, pero no se pudo sincronizar la proyeccion publica. Reintenta guardar.';
-            updateSaveStatus(`Guardado privado confirmado; proyeccion pendiente (${projectionError?.code || 'error'}).`);
-            scheduleDirty = false;
-            console.error('Error sincronizando la proyeccion publica:', projectionError);
-            return;
-        }
-        scheduleDirty = false;
-        scheduleConflict = false;
-        $('reloadRemoteBtn').classList.add('hidden');
-        $('cloudStatus').textContent = `Programación compartida guardada · ${new Date().toLocaleTimeString('es-CO')}`;
-        updateSaveStatus('Guardado en este dispositivo y compartido con los editores autorizados.');
-    } catch (error) {
-        updateSaveStatus(`No se pudo guardar en Firebase (${error?.code || 'error'}). La copia local se conservó.`);
-        console.error('Error guardando programación:', error);
-    } finally {
-        isSaving = false;
-        updateEditorControls();
-    }
-});
-
-$('publishScheduleBtn').addEventListener('click', async () => {
-    if (!isAdmin || !scheduleBaseline || scheduleDirty || !canEditSchedule()) return;
-    if (!confirm('Esto hará públicos únicamente las asignaciones y tareas aprobadas de esta reunión. No publicará la lista completa de personas, horario, vestimenta, notas ni UID. ¿Confirmas la publicación?')) return;
-
-    const route = activeRoute || selectedRoute();
-    isSaving = true;
-    updateEditorControls();
-    try {
-        const result = await publishScheduleProjectionIfUnchanged(
-            route.date, route.meeting, scheduleBaseline, projectionBaseline
-        );
-        if (!result.committed) {
-            projectionBaseline = result.snapshot.exists() ? result.snapshot.val() : null;
-            $('cloudStatus').textContent = 'La proyeccion cambio antes de publicar. Se conserva la version mas reciente; vuelve a revisar.';
-            return;
-        }
-        projectionBaseline = result.snapshot.val();
-        $('cloudStatus').textContent = 'Publicación confirmada: solo se exponen las asignaciones y tareas aprobadas de esta reunión.';
-        updateSaveStatus('La programación pública ya muestra las asignaciones y tareas aprobadas.');
-    } catch (error) {
-        $('cloudStatus').textContent = `No se pudo publicar la proyeccion (${error?.code || 'error'}).`;
-        console.error('Error publicando la proyeccion:', error);
-    } finally {
-        isSaving = false;
-        updateEditorControls();
-    }
+    saveLocalTestDraft(activeRoute || selectedRoute());
 });
 
 $('resetBtn').addEventListener('click', () => {
-    if (confirm('Vaciar la programacion privada de esta reunion? Guarda para confirmar el cambio.')) {
+    if (confirm('Vaciar la programación local de esta reunión?')) {
         state = {
             assignments: cloneAssignments(initial),
             people: [...state.people],
@@ -1319,7 +905,7 @@ try {
             state = {
                 ...d.state,
                 assignments: cloneAssignments(d.state.assignments),
-                people: [...sharedPeople],
+                people: [...PREDEFINED_PEOPLE],
                 tasks: Array.isArray(d.state.tasks) ? d.state.tasks : []
             };
         }
@@ -1334,7 +920,9 @@ try {
 
         $('saveStatus').textContent = 'Se cargaron los últimos datos guardados en este navegador.';
     }
-} catch (e) {}
+} catch (error) {
+    console.warn('No se pudo recuperar el borrador local anterior:', error);
+}
 
 renderTasks(state.tasks);
 renderAssignments();
@@ -1349,7 +937,6 @@ if (legacySavedDate) {
         routeDrafts.set(routeKey(route), scheduleRecord(route));
     }
 }
-applyPublicProjection(null);
 activeRoute = selectedRoute();
-watchSchedule(activeRoute);
+loadLocalTestDraft(activeRoute);
 updateEditorControls();

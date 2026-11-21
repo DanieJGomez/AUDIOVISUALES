@@ -290,6 +290,17 @@ font-size:13px;
 }
 .camera-orientation input{width:100%;accent-color:var(--green)}
 .camera-orientation output{text-align:right;font-variant-numeric:tabular-nums}
+.camera-zoom{
+display:grid;
+grid-template-columns:minmax(0,1fr) 48px;
+align-items:center;
+gap:8px;
+margin-top:10px;
+font-size:13px;
+}
+.camera-zoom label,.camera-zoom .camera-hint{grid-column:1/-1}
+.camera-zoom input{width:100%;accent-color:var(--green)}
+.camera-zoom output{text-align:right;font-variant-numeric:tabular-nums}
 .camera-hint{grid-column:1/-1;margin:0!important;font-size:12px!important}
 .map-note{margin:0 0 8px}
 .tasklist{

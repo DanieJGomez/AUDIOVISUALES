@@ -1,0 +1,2 @@
+-- Reserved for the approved MySQL schema.
+-- No tables or constraints are defined in this restructuring phase.

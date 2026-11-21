@@ -1,5 +1,9 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  base: '/AUDIOVISUALES/',
+  base: '/',
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+  },
 });

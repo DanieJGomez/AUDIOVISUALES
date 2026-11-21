@@ -1,8 +1,17 @@
 export const CAMERA_CONE_RANGE = 460;
 export const CAMERA_CONE_HALF_ANGLE = 27;
+export const CAMERA_ZOOM_MIN = 1;
+export const CAMERA_ZOOM_MAX = 99;
+export const CAMERA_ZOOM_DEFAULT = 40;
 
 export function normalizeAngle(angle) {
     return ((Number(angle) % 360) + 360) % 360;
+}
+
+export function cameraZoomHalfAngle(zoom) {
+    const boundedZoom = Math.min(CAMERA_ZOOM_MAX, Math.max(CAMERA_ZOOM_MIN, Number(zoom)));
+    const baseAngle = CAMERA_CONE_HALF_ANGLE * Math.PI / 180;
+    return Math.atan(Math.tan(baseAngle) * CAMERA_ZOOM_DEFAULT / boundedZoom) * 180 / Math.PI;
 }
 
 // SVG coordinates: zero points right and positive angles turn clockwise.

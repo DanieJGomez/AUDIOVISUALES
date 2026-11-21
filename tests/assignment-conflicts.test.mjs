@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   findAssignmentConflicts,
   findScheduleAssignmentConflicts,
-} from '../src/assignment-conflicts.js';
+} from '../frontend/src/assignment-conflicts.js';
 
 const roles = [
   { id: 'camera', name: 'Cámara', segment: 'full' },

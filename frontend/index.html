@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="src/styles.css">
 <link rel="icon" href="/images/LgoChurch.ico">
 </head>
+
 <body class="public-view">
 <header class="top">
     <div class="topinner">
@@ -21,23 +22,13 @@
 <main class="wrap">
 <section class="access-panel" aria-label="Conexión y acceso de editores">
     <div class="access-status">
-        <span id="connectionStatus" role="status">Comprobando conexión…</span>
-        <span id="cloudStatus">Consultando programación pública…</span>
+        <span id="connectionStatus" role="status">Modo independiente</span>
+        <span id="cloudStatus">El backend Flask aún no está conectado.</span>
     </div>
     <details id="editorAccess">
-        <summary>Acceso de editores</summary>
-        <form id="loginForm" class="login-form">
-            <div class="actions">
-                <button class="btn primary" type="submit" id="loginBtn">
-                    Iniciar sesión con Google
-                </button>
-                <button class="btn secondary hidden" type="button" id="logoutBtn">
-                    Cerrar sesión
-                </button>
-            </div>
-            <p id="authStatus" class="status" aria-live="polite">
-            La consulta pública no requiere iniciar sesión.</p>
-        </form>
+        <summary>Estado del backend</summary>
+        <p id="authStatus" class="status" aria-live="polite">
+            La interfaz funciona de forma independiente; los borradores se guardan en este navegador.</p>
     </details>
 </section>
 <div class="tabs" role="tablist">
@@ -83,33 +74,32 @@
         </div>
         <div class="field private-schedule-field">
             <label for="dress">Vestimenta / color del día (opcional)</label>
-                <select id="dress" aria-label="color de vestimenta">
-                    <option value="Rosado">Rosado</option>
-                    <option value="Beige">Beige</option>
-                    <option value="Negro con blanco">Negro con blanco</option>
-                    <option value="azul oscuro">Azul oscuro</option>
-                    <option value="Libre">Libre</option>
-                    <option value="Verde Oscuro">Verde Oscuro</option>
-                    <option value="Rojo">Rojo</option>
-                    <option value="Blanco">Blanco</option>
-                    <option value="Azul claro">Azul claro</option>
-                    <option value="Cafe">Cafe</option>
-                    <option value="Verde Militar">Verde Militar</option>
-                </select>
+            <select id="dress" aria-label="Vestimenta o color del día">
+                <option value="Rosado">Rosado</option>
+                <option value="Beige">Beige</option>
+                <option value="Negro con blanco">Negro con blanco</option>
+                <option value="azul oscuro">Azul oscuro</option>
+                <option value="Libre">Libre</option>
+                <option value="Verde Oscuro">Verde Oscuro</option>
+                <option value="Rojo">Rojo</option>
+                <option value="Blanco">Blanco</option>
+                <option value="Azul claro">Azul claro</option>
+                <option value="Cafe">Cafe</option>
+                <option value="Verde Militar">Verde Militar</option>
+            </select>
         </div>
         <div class="field private-schedule-field">
             <label for="generalNotes">Avisos generales</label>
             <textarea id="generalNotes">La programación puede estar sujeta a cambios. Gracias por su disposición.</textarea>
         </div>
         <div class="actions">
-            <button class="btn primary" id="saveBtn" disabled>Inicia sesión para editar</button>
+            <button class="btn primary" id="saveBtn">Guardar borrador local</button>
             <button class="btn secondary" id="resetBtn">Vaciar reunión</button>
             <button class="btn secondary hidden" id="publishScheduleBtn" type="button">Publicar asignaciones</button>
         </div>
      <div id="saveStatus" class="status">
          Esperando la programación pública.
      </div>
-     <button class="btn secondary hidden" id="reloadRemoteBtn" type="button">Recargar versión compartida</button>
     </div>
 </div>
     <div class="card">
@@ -319,9 +309,7 @@
                 <li>Grabar contenido de buena calidad y suficientes tomas.</li>
                 <li>Mantener los micrófonos cargando cuando no se usen.</li>
                 <li>Verificar la carga de las cámaras antes de grabar.</li>
-                <li>Al terminar, guardar cada cámara en su estuche con el cargador.</li>
             </ul>
-           <p class="sub">Estas recomendaciones son un ejemplo editable en una futura etapa.</p>
         </div>
     </div>
 </div>
@@ -332,4 +320,3 @@
 </body>
 <script type="module" src="./src/main.js"></script>
 </html>
-
