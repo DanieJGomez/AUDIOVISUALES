@@ -1,5 +1,6 @@
 import { MEETINGS, getMeetingLabel } from './meetings.js';
 import { findScheduleAssignmentConflicts } from './assignment-conflicts.js';
+import { aplicarSelectores, cargarServicio, guardarServicio, vaciarServicio } from './api.js';
 import {
     CAMERA_CONE_HALF_ANGLE,
     CAMERA_CONE_RANGE,
@@ -43,38 +44,73 @@ const roles = [
         marker: 'L'
     },
     {
-        id: 'stageFirst',
-        segment: 'worship',
-        name: 'Dirección de escena · alabanza',
+        id: 'stage',
+        name: 'Dirección de escena',
         color: '#9b72cf',
-        marker: 'A'
-    },
-    {
-        id: 'stageSermon',
-        segment: 'sermon',
-        name: 'Dirección de escena · prédica',
-        color: '#9b72cf',
-        marker: 'D'
+        marker: 'D',
     }
 ];
 
-const initial = { first: {}, second: {} };
+const SEGMENTS = ['alabanza', 'predica'];
+const SEGMENT_LABELS = { alabanza: 'Alabanza', predica: 'Prédica' };
 const PREDEFINED_PEOPLE = [
     'Juan Pablo', 'Liseth Chiquiza','Lizeth Londoño', 'Dilan', 'Marco',
      'Daniel Gomez','Evelin','Daniel Pineda','David Mateus','Paula',
      'Johana','Samuel Herrera', 'Stiven', 'Maicol', 'Sebastian', 'David Bonilla', 'Laura'
 ];
 
-function cloneAssignments(source) {
-    const assignments = source && typeof source === 'object' ? source : {};
+function emptyPostAssignments() {
+    return Object.fromEntries(roles.map(({ id }) => [id, {
+        alabanza: '',
+        predica: '',
+        samePerson: false,
+    }]));
+}
 
-    return Object.fromEntries(
-        MEETINGS.map(({ id }) => [id, { ...(assignments[id] || {}) }])
-    );
+function emptyMeetingAssignments() {
+    return Object.fromEntries(MEETINGS.map(({ id }) => [id, emptyPostAssignments()]));
+}
+
+function cloneAssignments(source) {
+    const savedAssignments = source && typeof source === 'object' ? source : {};
+
+    return Object.fromEntries(MEETINGS.map(({ id: meeting }) => {
+        const savedMeeting = savedAssignments[meeting] || {};
+        const assignments = emptyPostAssignments();
+
+        roles.forEach(({ id }) => {
+            const saved = savedMeeting[id];
+            if (saved && typeof saved === 'object') {
+                assignments[id].alabanza = typeof saved.alabanza === 'string' ? saved.alabanza : '';
+                assignments[id].predica = typeof saved.predica === 'string' ? saved.predica : '';
+                assignments[id].samePerson = saved.samePerson === true
+                    || (Boolean(assignments[id].alabanza)
+                        && assignments[id].alabanza === assignments[id].predica);
+                if (assignments[id].samePerson) {
+                    assignments[id].alabanza = assignments[id].predica;
+                }
+            } else if (typeof saved === 'string') {
+                assignments[id].alabanza = saved;
+                assignments[id].predica = saved;
+                assignments[id].samePerson = Boolean(saved);
+            }
+        });
+
+        if (typeof savedMeeting.stageFirst === 'string') {
+            assignments.stage.alabanza = savedMeeting.stageFirst;
+        }
+        if (typeof savedMeeting.stageSermon === 'string') {
+            assignments.stage.predica = savedMeeting.stageSermon;
+        }
+        assignments.stage.samePerson = Boolean(assignments.stage.alabanza)
+            && assignments.stage.alabanza === assignments.stage.predica;
+
+        return [meeting, assignments];
+    }));
 }
 
 let state = {
-    assignments: cloneAssignments(initial),
+    assignments: emptyMeetingAssignments(),
     people: [...PREDEFINED_PEOPLE],
     tasks: []
 };
@@ -87,10 +123,6 @@ if (!$('serviceDate').value) {
 let scheduleDirty = false;
 let localTestMode = true;
 let activeRoute = null;
-let legacySavedDate = '';
-const routeDrafts = new Map();
-const LOCAL_TEST_SCHEDULES_KEY = 'cmbAvLocalTestSchedules';
-const localTestPeople = [...PREDEFINED_PEOPLE];
 
 const arrivalHour = $('arrivalHour');
 const arrivalMinute = $('arrivalMinute');
@@ -146,11 +178,6 @@ const exampleDetails = {
     dressColor: currentDressColor,
     notes: $('generalNotes').value
 };
-const exampleTasks = Array.from(document.querySelectorAll('#tasks .task')).map((item) => ({
-    text: item.textContent.trim().replace(/\s+/g, ' '),
-    completed: Boolean(item.querySelector('input')?.checked)
-}));
-
 function meetingKey() {
     return $('meeting').value;
 }
@@ -172,15 +199,15 @@ function currentAssignmentConflicts() {
     return findScheduleAssignmentConflicts([{
         date: route.date,
         meeting: route.meeting,
-        assignments: state.assignments?.[route.meeting] || {},
+        assignments: state.assignments?.[route.meeting] || emptyPostAssignments(),
     }], roles);
 }
 
 function updateAssignmentConflictStatus(conflicts = currentAssignmentConflicts()) {
     const status = $('assignmentConflictStatus');
     if (conflicts.length) {
-        status.textContent = conflicts.map(({ person, firstRole, secondRole, date, meeting }) =>
-            `${person}: ${firstRole} y ${secondRole} · ${date} · ${getMeetingLabel(meeting)}`
+        status.textContent = conflicts.map(({ person, firstRole, secondRole, segment, date, meeting }) =>
+            `${person}: ${firstRole} y ${secondRole} · ${SEGMENT_LABELS[segment]} · ${date} · ${getMeetingLabel(meeting)}`
         ).join(' | ');
         status.classList.add('is-error');
         return;
@@ -203,15 +230,15 @@ function updateEditorControls() {
     document.querySelectorAll('#tasks input').forEach((input) => { input.disabled = !enabled; });
     $('publishScheduleBtn').classList.add('hidden');
     $('publishScheduleBtn').disabled = true;
-    $('saveBtn').textContent = enabled ? 'Guardar borrador local' : 'Revisa las asignaciones';
+    $('saveBtn').textContent = enabled ? 'Guardar programación' : 'Revisa las asignaciones';
 }
 
 function scheduleRecord(route = selectedRoute()) {
     const currentAssignments = state.assignments?.[route.meeting] || {};
-    const assignments = Object.fromEntries(
-        roles.filter(({ id }) => typeof currentAssignments[id] === 'string')
-            .map(({ id }) => [id, currentAssignments[id]])
-    );
+    const assignments = Object.fromEntries(roles.map(({ id }) => [
+        id,
+        { ...(currentAssignments[id] || { alabanza: '', predica: '', samePerson: false }) },
+    ]));
     const tasks = Array.from(document.querySelectorAll('#tasks .task')).map((item) => ({
         text: item.querySelector('[data-task-text]')?.textContent.trim().replace(/\s+/g, ' ') || '',
         completed: Boolean(item.querySelector('input')?.checked),
@@ -273,38 +300,6 @@ function refreshTaskAssigneeOptions() {
     select.value = current;
 }
 
-function applyScheduleRecord(record) {
-    const route = selectedRoute();
-    if (record && typeof record === 'object') {
-        state.assignments = {
-            ...state.assignments,
-            [route.meeting]: record.assignments && typeof record.assignments === 'object'
-                ? { ...record.assignments }
-                : {}
-        };
-        state.tasks = Array.isArray(record.tasks) ? [...record.tasks] : [];
-        setArrivalTime(typeof record.arrival === 'string' ? record.arrival : exampleDetails.arrival);
-        $('dress').value = typeof record.dress === 'string' ? record.dress : exampleDetails.dress;
-        currentDressColor = typeof record.dressColor === 'string' ? record.dressColor : exampleDetails.dressColor;
-        $('generalNotes').value = typeof record.notes === 'string' ? record.notes : '';
-        renderTasks(state.tasks);
-    } else {
-        state.tasks = [];
-        state.assignments = {
-            ...state.assignments,
-            [route.meeting]: { ...(initial[route.meeting] || {}) }
-        };
-        setArrivalTime(exampleDetails.arrival);
-        $('dress').value = exampleDetails.dress;
-        currentDressColor = exampleDetails.dressColor;
-        $('generalNotes').value = exampleDetails.notes;
-        renderTasks(exampleTasks);
-    }
-    renderAssignments();
-    renderMap();
-    updateEditorControls();
-}
-
 function updateSaveStatus(message) {
     $('saveStatus').textContent = message;
 }
@@ -312,135 +307,246 @@ function updateSaveStatus(message) {
 function markScheduleDirty() {
     if (!canEditSchedule()) return;
     scheduleDirty = true;
-    updateSaveStatus('Borrador local con cambios sin guardar.');
+    updateSaveStatus('Cambios sin guardar.');
 }
 
-function readLocalTestData(key, fallback) {
+function apiScheduleRecord(data) {
+    const assignments = emptyPostAssignments();
+    for (const assignment of data.asignaciones || []) {
+        const puesto = assignment.puesto === 'stageFirst' || assignment.puesto === 'stageSermon'
+            ? 'stage'
+            : assignment.puesto;
+        const segmento = assignment.puesto === 'stageFirst'
+            ? 'alabanza'
+            : assignment.puesto === 'stageSermon'
+                ? 'predica'
+                : assignment.segmento;
+        if (
+            roles.some(({ id }) => id === puesto)
+            && SEGMENTS.includes(segmento)
+            && typeof assignment.persona === 'string'
+        ) {
+            assignments[puesto][segmento] = assignment.persona;
+        }
+    }
+    roles.forEach(({ id }) => {
+        assignments[id].samePerson = Boolean(assignments[id].alabanza)
+            && assignments[id].alabanza === assignments[id].predica;
+    });
+    return {
+        assignments,
+        tasks: (data.tareas || []).map((task) => ({
+            text: task.texto,
+            assignee: task.responsable || '',
+            completed: task.hecha === true,
+        })),
+    };
+}
+
+function resetServiceFields() {
+    setArrivalTime(exampleDetails.arrival);
+    $('dress').value = exampleDetails.dress;
+    currentDressColor = exampleDetails.dressColor;
+    $('generalNotes').value = exampleDetails.notes;
+}
+
+async function recargar(route = selectedRoute()) {
     try {
-        const value = JSON.parse(localStorage.getItem(key) || 'null');
-        return value ?? fallback;
-    } catch {
-        return fallback;
+        const data = await cargarServicio();
+        if (!data || routeKey(selectedRoute()) !== routeKey(route)) return;
+
+        resetServiceFields();
+        if (data.existe) aplicarSelectores(data);
+        const record = data.existe
+            ? apiScheduleRecord(data)
+            : { assignments: emptyPostAssignments(), tasks: [] };
+        state.people = [...PREDEFINED_PEOPLE];
+        state.assignments = { ...state.assignments, [route.meeting]: record.assignments };
+        state.tasks = record.tasks;
+        scheduleDirty = false;
+        renderTasks(state.tasks);
+        renderAssignments();
+        renderMap();
+        updateEditorControls();
+        updateSaveStatus(data.existe ? 'Programación cargada desde la API.' : 'No hay programación guardada para esta reunión.');
+        $('cloudStatus').textContent = 'Conectado a la API compartida.';
+    } catch (error) {
+        updateSaveStatus(`No se pudo cargar la programación: ${error.message}`);
+        $('cloudStatus').textContent = 'No se pudo conectar a la API.';
     }
 }
 
-function saveLocalTestDraft(route = selectedRoute()) {
+async function guardarProgramacion() {
+    const conflicts = currentAssignmentConflicts();
+    updateAssignmentConflictStatus(conflicts);
+    if (conflicts.length) {
+        const messages = conflicts.map(({ person, firstRole, secondRole, segment }) =>
+            `${person}: ${firstRole} y ${secondRole} · ${SEGMENT_LABELS[segment]}`
+        );
+        alert(`Hay asignaciones incompatibles:\n${messages.join('\n')}\n\nAlabanza y prédica pueden tener responsables distintos si son segmentos diferentes.`);
+        updateSaveStatus('No se guardó: corrige primero los conflictos indicados.');
+        return false;
+    }
+
+    const record = scheduleRecord();
+    const asignaciones = roles.flatMap(({ id }) => SEGMENTS.flatMap((segmento) => {
+        const persona = record.assignments[id][segmento];
+        return persona ? [{ puesto: id, segmento, persona }] : [];
+    }));
+    const tareas = record.tasks.map((task) => ({
+        texto: task.text,
+        responsable: task.assignee || null,
+        hecha: task.completed,
+    }));
+
     try {
-        const drafts = readLocalTestData(LOCAL_TEST_SCHEDULES_KEY, {});
-        drafts[routeKey(route)] = scheduleRecord(route);
-        localStorage.setItem(LOCAL_TEST_SCHEDULES_KEY, JSON.stringify(drafts));
+        await guardarServicio(asignaciones, tareas);
         scheduleDirty = false;
-        updateSaveStatus('Borrador local guardado en este navegador.');
+        updateSaveStatus('Programación guardada en la API.');
+        $('cloudStatus').textContent = 'Cambios guardados en la API compartida.';
         return true;
-    } catch {
-        updateSaveStatus('No se pudo guardar el borrador local en este navegador.');
+    } catch (error) {
+        updateSaveStatus(`No se pudo guardar la programación: ${error.message}`);
         return false;
     }
 }
 
-function loadLocalTestDraft(route = selectedRoute()) {
-    const drafts = readLocalTestData(LOCAL_TEST_SCHEDULES_KEY, {});
-    const record = drafts?.[routeKey(route)] ?? routeDrafts.get(routeKey(route));
-    state.people = [...localTestPeople];
-    state.assignments = { ...state.assignments, [route.meeting]: { ...(record?.assignments || {}) } };
-    state.tasks = Array.isArray(record?.tasks) ? [...record.tasks] : [];
-    setArrivalTime(typeof record?.arrival === 'string' ? record.arrival : exampleDetails.arrival);
-    $('dress').value = typeof record?.dress === 'string' ? record.dress : exampleDetails.dress;
-    currentDressColor = typeof record?.dressColor === 'string' ? record.dressColor : exampleDetails.dressColor;
-    $('generalNotes').value = typeof record?.notes === 'string' ? record.notes : '';
-    renderTasks(state.tasks);
-    renderAssignments();
-    renderMap();
-    updateSaveStatus(record ? 'Borrador local cargado desde este navegador.' : 'Prueba local vacía. Elige personas de la lista predefinida para las asignaciones.');
-    $('cloudStatus').textContent = 'Modo independiente · los datos solo están disponibles en este navegador.';
-    document.querySelectorAll('#tasks input').forEach((input) => {
-        input.disabled = false;
-        input.addEventListener('change', markScheduleDirty);
-    });
+function restoreRoute(route) {
+    $('serviceDate').value = route.date;
+    $('meeting').value = route.meeting;
 }
 
-function changeScheduleRoute() {
+async function changeScheduleRoute() {
     const nextRoute = selectedRoute();
     if (activeRoute && routeKey(nextRoute) === routeKey(activeRoute)) return;
 
     if (scheduleDirty) {
-        const conflicts = currentAssignmentConflicts();
-        if (conflicts.length) {
-            updateAssignmentConflictStatus(conflicts);
-            alert(conflicts.map(({ person, firstRole, secondRole }) =>
-                `${person}: ${firstRole} y ${secondRole}`
-            ).join('\n'));
-            $('serviceDate').value = activeRoute.date;
-            $('meeting').value = activeRoute.meeting;
+        if (!confirm('Hay cambios sin guardar. ¿Guardar la programación antes de cambiar?')) {
+            restoreRoute(activeRoute);
             return;
         }
-        const keepLocal = confirm('Hay cambios sin guardar. Guardaré una copia local antes de cambiar de programación.');
-        if (!keepLocal) {
-            $('serviceDate').value = activeRoute.date;
-            $('meeting').value = activeRoute.meeting;
+        restoreRoute(activeRoute);
+        const saved = await guardarProgramacion();
+        restoreRoute(nextRoute);
+        if (!saved) {
+            restoreRoute(activeRoute);
             return;
         }
-        saveLocalTestDraft(activeRoute);
     }
 
     scheduleDirty = false;
     activeRoute = nextRoute;
-    loadLocalTestDraft(activeRoute);
-    updateEditorControls();
+    await recargar(activeRoute);
 }
 
 function assignmentsFor(key) {
     if (!state.assignments || typeof state.assignments !== 'object') {
-        state.assignments = {};
+        state.assignments = emptyMeetingAssignments();
     }
     if (!state.assignments[key] || typeof state.assignments[key] !== 'object') {
-        state.assignments[key] = {};
+        state.assignments[key] = emptyPostAssignments();
     }
+    roles.forEach(({ id }) => {
+        const assignment = state.assignments[key][id];
+        if (!assignment || typeof assignment !== 'object') {
+            state.assignments[key][id] = { alabanza: '', predica: '', samePerson: false };
+        } else {
+            SEGMENTS.forEach((segment) => {
+                if (typeof assignment[segment] !== 'string') assignment[segment] = '';
+            });
+            assignment.samePerson = assignment.samePerson === true;
+        }
+    });
 
     return state.assignments[key];
 }
-function renderAssignments() {
-    let key = meetingKey();
-    const assignments = assignmentsFor(key);
-    $('assignments').innerHTML = '';
 
-    roles.forEach(r => {
+function renderAssignments() {
+    const assignments = assignmentsFor(meetingKey());
+    const container = $('assignments');
+    container.replaceChildren();
+
+    roles.forEach((role) => {
         const wrap = document.createElement('div');
         wrap.className = 'assign';
 
         const dot = document.createElement('span');
         dot.className = 'dot';
-        dot.style.background = r.color;
+        dot.style.background = role.color;
 
         const name = document.createElement('span');
         name.className = 'role';
-        name.textContent = r.name;
+        name.textContent = role.name;
 
-        const sel = document.createElement('select');
-        sel.setAttribute('aria-label', r.name);
+        const controls = document.createElement('div');
+        controls.className = 'assignment-controls';
+        const selectors = {};
+        SEGMENTS.forEach((segment) => {
+            const field = document.createElement('label');
+            field.className = 'assignment-segment';
+            const label = document.createElement('span');
+            label.textContent = SEGMENT_LABELS[segment];
 
-        const currentAssignment = assignments[r.id] || '';
-        const roster = [...new Set([...state.people, currentAssignment].filter(Boolean))];
-        let opts = ['', ...roster];
-        opts.forEach(p => {
-            let o = document.createElement('option');
-            o.value = p;
-            o.textContent = p || 'Sin asignar';
-            sel.appendChild(o);
+            const select = document.createElement('select');
+            select.setAttribute('aria-label', `${role.name} · ${SEGMENT_LABELS[segment]}`);
+            const currentAssignments = assignments[role.id];
+            const currentAssignment = currentAssignments[segment];
+            const roster = [...new Set([
+                ...state.people,
+                currentAssignments.alabanza,
+                currentAssignments.predica,
+            ].filter(Boolean))];
+            ['', ...roster].forEach((person) => {
+                select.add(new Option(person || 'Sin asignar', person));
+            });
+            select.value = currentAssignment;
+            select.disabled = !canEditSchedule();
+            selectors[segment] = select;
+            field.append(label, select);
+            controls.appendChild(field);
+
+            select.addEventListener('change', () => {
+                if (!canEditSchedule()) return;
+                const assignment = assignments[role.id];
+                assignment[segment] = select.value;
+                if (assignment.samePerson) {
+                    const otherSegment = segment === 'alabanza' ? 'predica' : 'alabanza';
+                    assignment[otherSegment] = select.value;
+                    selectors[otherSegment].value = select.value;
+                }
+                renderMap();
+                markScheduleDirty();
+                updateEditorControls();
+            });
         });
 
-        sel.value = assignments[r.id] || '';
-        sel.disabled = !canEditSchedule();
-        sel.addEventListener('change', () => {
+        const samePersonLabel = document.createElement('label');
+        samePersonLabel.className = 'assignment-same';
+        const samePerson = document.createElement('input');
+        samePerson.type = 'checkbox';
+        samePerson.checked = assignments[role.id].samePerson;
+        samePerson.disabled = !canEditSchedule();
+        samePerson.setAttribute('aria-label', `Misma persona en todo el servicio: ${role.name}`);
+        const samePersonText = document.createElement('span');
+        samePersonText.textContent = 'Misma persona en todo el servicio';
+        samePersonLabel.append(samePerson, samePersonText);
+        controls.appendChild(samePersonLabel);
+
+        samePerson.addEventListener('change', () => {
             if (!canEditSchedule()) return;
-            assignments[r.id] = sel.value;
+            const assignment = assignments[role.id];
+            assignment.samePerson = samePerson.checked;
+            if (assignment.samePerson) {
+                assignment.alabanza = assignment.predica;
+                selectors.alabanza.value = assignment.predica;
+            }
             renderMap();
             markScheduleDirty();
             updateEditorControls();
         });
 
-        wrap.append(dot, name, sel);
-        $('assignments').appendChild(wrap);
+        wrap.append(dot, name, controls);
+        container.appendChild(wrap);
     });
     refreshTaskAssigneeOptions();
 }
@@ -454,7 +560,7 @@ const cameraIds = new Set(Object.keys(cameraOrientations));
 const posts = [
     {
         id: 'stage',
-        roles: ['stageFirst', 'stageSermon'],
+        roles: ['stage'],
         x: 424,
         y: 150,
         R: 46,
@@ -539,8 +645,10 @@ function el(n, a, txt) {
 }
 
 function postNames(p) {
-    const a = state.assignments[meetingKey()] || {};
-    return [...new Set(p.roles.map(r => a[r]).filter(Boolean))].join(' · ');
+    const assignments = assignmentsFor(meetingKey());
+    return p.roles.map((id) => SEGMENTS.map((segment) =>
+        `${SEGMENT_LABELS[segment]}: ${assignments[id][segment] || 'Sin asignar'}`
+    ).join(' · ')).join(' · ');
 }
 
 function updateCameraCone(p) {
@@ -712,18 +820,39 @@ function renderMap() {
         updateCameraCone(p);
     });
 
-    let h = '';
-    posts.forEach(p => {
-        h += '<span class="legenditem"><i class="dot" style="background:' + p.color + '"></i>' + p.t.join(' ') + '</span>';
+    const legend = $('maplegend');
+    legend.replaceChildren();
+    posts.forEach((post) => {
+        const item = document.createElement('span');
+        item.className = 'legenditem';
+        const dot = document.createElement('i');
+        dot.className = 'dot';
+        dot.style.background = post.color;
+        const label = document.createElement('span');
+        label.textContent = `${post.t.join(' ')} · ${postNames(post)}`;
+        item.append(dot, label);
+        legend.appendChild(item);
     });
-    h += '<span class="legenditem"><i class="sw" style="background:#cfe3f9;border:2px solid #3b78bf"></i>Altar</span><span class="legenditem"><i class="sw" style="background:#1f2a24"></i>Columnas</span><span class="legenditem"><i class="sw" style="border:2px dashed #6f8077"></i>Sillas</span>';
-    $('maplegend').innerHTML = h;
+    [
+        { label: 'Altar', className: 'sw', background: '#cfe3f9', border: '2px solid #3b78bf' },
+        { label: 'Columnas', className: 'sw', background: '#1f2a24' },
+        { label: 'Sillas', className: 'sw', border: '2px dashed #6f8077' },
+    ].forEach(({ label, className, background, border }) => {
+        const item = document.createElement('span');
+        item.className = 'legenditem';
+        const swatch = document.createElement('i');
+        swatch.className = className;
+        if (background) swatch.style.background = background;
+        if (border) swatch.style.border = border;
+        item.append(swatch, document.createTextNode(label));
+        legend.appendChild(item);
+    });
     showMarkerDetail();
 }
 
 function showMarkerDetail() {
     const p = posts.find(x => x.id === selectedPost) || posts[0];
-    const a = state.assignments[meetingKey()] || {};
+    const assignments = assignmentsFor(meetingKey());
     const b = $('markerDetail');
     b.innerHTML = '';
 
@@ -733,9 +862,11 @@ function showMarkerDetail() {
 
     p.roles.forEach(id => {
         const r = roles.find(x => x.id === id);
-        const q = document.createElement('p');
-        q.textContent = (p.roles.length > 1 ? r.name : 'Responsable') + ': ' + (a[id] || 'Sin asignar');
-        b.appendChild(q);
+        SEGMENTS.forEach((segment) => {
+            const detail = document.createElement('p');
+            detail.textContent = `${r.name} · ${SEGMENT_LABELS[segment]}: ${assignments[id][segment] || 'Sin asignar'}`;
+            b.appendChild(detail);
+        });
     });
 
     if (cameraIds.has(p.id)) {
@@ -849,35 +980,17 @@ $('todayBtn').addEventListener('click', () => setServiceDate(new Date()));
     .forEach((id) => $(id).addEventListener('change', markScheduleDirty));
 $('generalNotes').addEventListener('input', markScheduleDirty);
 
-$('saveBtn').addEventListener('click', () => {
-    const assignmentConflicts = currentAssignmentConflicts();
-    updateAssignmentConflictStatus(assignmentConflicts);
-    if (assignmentConflicts.length) {
-        const messages = assignmentConflicts.map(({ person, firstRole, secondRole }) => `${person}: ${firstRole} y ${secondRole}`);
-        alert(`Hay asignaciones incompatibles:\n${messages.join('\n')}\n\nAlabanza y prédica pueden tener responsables distintos si son segmentos diferentes.`);
-        updateSaveStatus('No se guardó: corrige primero los conflictos indicados.');
-        return;
-    }
-    saveLocalTestDraft(activeRoute || selectedRoute());
-});
+$('saveBtn').addEventListener('click', guardarProgramacion);
 
-$('resetBtn').addEventListener('click', () => {
-    if (confirm('Vaciar la programación local de esta reunión?')) {
-        state = {
-            assignments: cloneAssignments(initial),
-            people: [...state.people],
-            tasks: []
-        };
-        $('extraTaskAssignee').value = '';
-        setArrivalTime(exampleDetails.arrival);
-        $('dress').value = exampleDetails.dress;
-        currentDressColor = exampleDetails.dressColor;
-        $('generalNotes').value = exampleDetails.notes;
-        renderTasks([]);
-        renderAssignments();
-        renderMap();
-        updateEditorControls();
-        markScheduleDirty();
+$('resetBtn').addEventListener('click', async () => {
+    if (!confirm('¿Vaciar la programación guardada de esta reunión?')) return;
+    try {
+        await vaciarServicio();
+        await recargar();
+        scheduleDirty = false;
+        updateSaveStatus('Programación vaciada.');
+    } catch (error) {
+        updateSaveStatus(`No se pudo vaciar la programación: ${error.message}`);
     }
 });
 
@@ -909,10 +1022,6 @@ try {
                 tasks: Array.isArray(d.state.tasks) ? d.state.tasks : []
             };
         }
-        if (d.date) {
-            $('serviceDate').value = d.date;
-            legacySavedDate = d.date;
-        }
         if (d.arrival) setArrivalTime(d.arrival);
         if (d.dress) $('dress').value = d.dress;
         if (d.dressColor) currentDressColor = d.dressColor;
@@ -931,12 +1040,6 @@ document.querySelectorAll('#tasks input').forEach((input) => {
     input.disabled = !canEditSchedule();
     input.addEventListener('change', markScheduleDirty);
 });
-if (legacySavedDate) {
-    for (const meeting of MEETINGS) {
-        const route = { date: legacySavedDate, meeting: meeting.id };
-        routeDrafts.set(routeKey(route), scheduleRecord(route));
-    }
-}
 activeRoute = selectedRoute();
-loadLocalTestDraft(activeRoute);
 updateEditorControls();
+void recargar(activeRoute);

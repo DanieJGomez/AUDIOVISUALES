@@ -1,20 +1,16 @@
 # CMB Audiovisuales
 
-Proyecto en transición hacia una aplicación con frontend Vite, backend Flask y
-una futura base de datos MySQL. No se conecta a una base de datos ni comparte
-programaciones todavía.
+Aplicación con frontend Vite, API Flask y persistencia de programaciones en
+MySQL. El token de administración protege las operaciones de guardar y vaciar;
+al configurarlo en el frontend queda visible para sus usuarios y no reemplaza
+un sistema de inicio de sesión.
 
 ## Estructura
 
 - `frontend/`: interfaz HTML, CSS y JavaScript existente, compilada con Vite.
-- `backend/`: aplicación Flask y espacio para la futura conexión MySQL.
-- `database/schema.sql`: reservado para el esquema, pendiente de aprobación.
+- `backend/`: API Flask y conexión MySQL.
+- `database/schema.sql`: esquema de servicios, asignaciones, tareas e historial.
 - `tests/`: pruebas reutilizables de conflictos de asignación y orientación.
-- `docs/`: espacio reservado para la documentación de la nueva arquitectura.
-
-El plano SVG y los recursos visuales se conservan dentro de `frontend/`. La
-interfaz funciona de manera independiente y guarda borradores únicamente en el
-navegador actual; todavía no hay sincronización entre dispositivos.
 
 ## Frontend
 
@@ -32,27 +28,38 @@ Para compilar, ejecutar desde `frontend/`:
 npm run build
 ```
 
-La salida queda en `frontend/dist/`. Las pruebas reutilizables se ejecutan con:
+Las pruebas frontend se ejecutan con `npm test`. Las reglas de asignaciones del
+backend se pueden validar desde la raíz con:
 
 ```powershell
-npm test
+.\backend\.venv\Scripts\python.exe -m unittest discover -s tests -p test_backend_validation.py
 ```
 
 ## Backend
 
-Requiere Python:
+Requiere Python y MySQL 8. Desde la raíz del proyecto, crea el esquema:
+
+```powershell
+cmd /c "mysql -u root -p < database\schema.sql"
+```
+
+Después configura y ejecuta el backend:
 
 ```powershell
 cd backend
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+# Completa DB_* y ADMIN_TOKEN en backend/.env antes de iniciar.
 python app.py
 ```
 
-La ruta `GET /api/health` estará disponible en `http://127.0.0.1:5000/api/health`.
-El módulo `database.py` es solo un placeholder: no abre conexiones ni contiene
-credenciales.
+`GET http://localhost:5000/api/health` responde `{"ok": true}`. En desarrollo,
+Vite reenvía `/api` al backend. Copia `frontend/.env.example` a
+`frontend/.env` y configura `VITE_ADMIN_TOKEN` con el mismo valor de
+`ADMIN_TOKEN`; ese token se incluye en el JavaScript del navegador, por lo que
+debe tratarse como una protección provisional para un grupo de confianza.
 
 ## Render
 
@@ -63,12 +70,7 @@ de `backend/requirements.txt` y ejecutará:
 gunicorn --chdir backend app:app --bind 0.0.0.0:$PORT
 ```
 
-No se ha desplegado el servicio ni configurado una base MySQL. Las variables
-futuras se enumeran sin valores secretos en `backend/.env.example`; se deben
-configurar de forma privada antes de implementar sesiones o acceso a datos.
-
-## Pendiente
-
-No hay CRUD, conexión MySQL, migración de datos, autenticación, publicación
-compartida ni protección de administración en esta etapa. El esquema definitivo
-y las reglas de validación se definirán y revisarán antes de implementarlos.
+Configura `DB_*` y `ADMIN_TOKEN` en el entorno privado del servicio desplegado.
+No uses `VITE_ADMIN_TOKEN` como secreto en un frontend público; implementa
+autenticación de usuarios antes de exponer la administración fuera de un
+entorno de confianza.
