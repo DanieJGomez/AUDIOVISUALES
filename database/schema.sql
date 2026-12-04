@@ -39,6 +39,7 @@ CREATE TABLE historial (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   servicio_id INT NULL,
   accion ENUM('guardar','vaciar') NOT NULL,
+  -- detalle conserva el snapshot JSON anterior para permitir deshacer.
   detalle JSON NULL,
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

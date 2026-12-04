@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#172b25">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -11,7 +12,7 @@
 <link rel="icon" href="/images/LgoChurch.ico">
 </head>
 
-<body class="public-view">
+<body>
 <header class="top">
     <div class="topinner">
         <div class="brand">Centro Misionero Bethesda · Sede Centro</div>
@@ -50,7 +51,7 @@
             </select>
         </div>
         </div>
-        <div class="field private-schedule-field">
+        <div class="field">
             <label>Hora de llegada</label>
             <div class="time-selectors">
                 <select id="arrivalHour" aria-label="Hora"></select>
@@ -61,7 +62,7 @@
                 </select>
             </div>
         </div>
-        <div class="field private-schedule-field">
+        <div class="field">
             <label for="dress">Vestimenta / color del día (opcional)</label>
             <select id="dress" aria-label="Vestimenta o color del día">
                 <option value="Rosado">Rosado</option>
@@ -77,18 +78,20 @@
                 <option value="Verde Militar">Verde Militar</option>
             </select>
         </div>
-        <div class="field private-schedule-field">
+        <div class="field">
             <label for="generalNotes">Avisos generales</label>
-            <textarea id="generalNotes">La programación puede estar sujeta a cambios. Gracias por su disposición.</textarea>
+            <textarea id="generalNotes" maxlength="2000">La programación puede estar sujeta a cambios. Gracias por su disposición.</textarea>
         </div>
         <div class="actions">
-            <button class="btn primary" id="saveBtn">Guardar borrador local</button>
-            <button class="btn secondary" id="resetBtn">Vaciar reunión</button>
-            <button class="btn secondary hidden" id="publishScheduleBtn" type="button">Publicar asignaciones</button>
+            <button class="btn primary" id="saveBtn">Guardar programación</button>
+            <button class="btn secondary" id="emptyAssignmentsBtn" type="button">Vaciar asignaciones</button>
+            <button class="btn danger" id="deleteScheduleBtn" type="button">Eliminar programación</button>
+            <button class="btn secondary" id="undoBtn" type="button" disabled>Deshacer último cambio</button>
         </div>
      <div id="saveStatus" class="status">
-         Esperando la programación pública.
+         Cargando programación de la API.
      </div>
+     <div id="historyStatus" class="status" role="status" aria-live="polite"></div>
     </div>
 </div>
     <div class="card">
@@ -100,6 +103,16 @@
             <div id="assignments" class="assignments"></div>
             <p id="assignmentConflictStatus" class="status" role="status" aria-live="polite">Comprobando asignaciones de esta reunión…</p>
         </div>
+    </div>
+</div>
+<div class="card saved-services-card">
+    <div class="cardhead">
+        <h2>Programaciones guardadas</h2>
+        <span class="sub">Últimos 60 días y próximos 60</span>
+    </div>
+    <div class="cardbody">
+        <p id="savedServicesStatus" class="status" role="status" aria-live="polite">Cargando programaciones…</p>
+        <div id="savedServices" class="saved-services"></div>
     </div>
 </div>
 </section>
@@ -282,30 +295,25 @@
             <div class="tasklist" id="tasks"></div>
             <div class="field" style="margin-top:15px">
                 <label for="extraTask">Añadir aviso o tarea</label>
-                <input id="extraTask" placeholder="Escribe una tarea...">
+                <input id="extraTask" maxlength="255" placeholder="Escribe una tarea...">
             <label for="extraTaskAssignee">Responsable (opcional)</label>
                 <select id="extraTaskAssignee"><option value="">Sin responsable</option></select>
             </div>
                 <button class="btn secondary" id="addTask">Añadir tarea</button>
         </div>
     </div>
-    <div class="card">
-        <div class="cardhead">
-            <h2>Recomendaciones</h2>
-        </div>
-        <div class="cardbody">
-            <ul>
-                <li>Grabar contenido de buena calidad y suficientes tomas.</li>
-                <li>Mantener los micrófonos cargando cuando no se usen.</li>
-                <li>Verificar la carga de las cámaras antes de grabar.</li>
-            </ul>
-        </div>
-    </div>
 </div>
 </section>
-<div class="foot">CMB Sede Centro · <br>💙Prototipo inicial </div>
+<div id="undoToast" class="undo-toast hidden" role="status" aria-live="polite">
+    <span id="undoToastMessage"></span>
+    <button class="btn secondary small" id="undoRecentBtn" type="button">Deshacer</button>
+</div>
+<dialog id="actionDialog" class="action-dialog" aria-labelledby="actionDialogMessage">
+    <p id="actionDialogMessage"></p>
+    <div id="actionDialogActions" class="actions"></div>
+</dialog>
+<div class="foot">CMB Sede Centro · Organización audiovisual</div>
 </main>
-
-</body>
 <script type="module" src="./src/main.js"></script>
+</body>
 </html>

@@ -1,6 +1,24 @@
 import { MEETINGS, getMeetingLabel } from './meetings.js';
 import { findScheduleAssignmentConflicts } from './assignment-conflicts.js';
-import { aplicarSelectores, cargarServicio, guardarServicio, vaciarServicio } from './api.js';
+import {
+    readTaskValues,
+    removeTaskAfterConfirmation,
+    resolvePendingChanges,
+    runConfirmedAction,
+    savedStatus,
+    selectSavedService,
+    unsavedStatus,
+} from './crud-workflow.js';
+import {
+    aplicarSelectores,
+    cargarHistorial,
+    cargarProgramaciones,
+    cargarServicio,
+    deshacerUltimoCambio,
+    eliminarServicio,
+    guardarServicio,
+    vaciarAsignaciones,
+} from './api.js';
 import {
     CAMERA_CONE_HALF_ANGLE,
     CAMERA_CONE_RANGE,
@@ -71,44 +89,6 @@ function emptyMeetingAssignments() {
     return Object.fromEntries(MEETINGS.map(({ id }) => [id, emptyPostAssignments()]));
 }
 
-function cloneAssignments(source) {
-    const savedAssignments = source && typeof source === 'object' ? source : {};
-
-    return Object.fromEntries(MEETINGS.map(({ id: meeting }) => {
-        const savedMeeting = savedAssignments[meeting] || {};
-        const assignments = emptyPostAssignments();
-
-        roles.forEach(({ id }) => {
-            const saved = savedMeeting[id];
-            if (saved && typeof saved === 'object') {
-                assignments[id].alabanza = typeof saved.alabanza === 'string' ? saved.alabanza : '';
-                assignments[id].predica = typeof saved.predica === 'string' ? saved.predica : '';
-                assignments[id].samePerson = saved.samePerson === true
-                    || (Boolean(assignments[id].alabanza)
-                        && assignments[id].alabanza === assignments[id].predica);
-                if (assignments[id].samePerson) {
-                    assignments[id].alabanza = assignments[id].predica;
-                }
-            } else if (typeof saved === 'string') {
-                assignments[id].alabanza = saved;
-                assignments[id].predica = saved;
-                assignments[id].samePerson = Boolean(saved);
-            }
-        });
-
-        if (typeof savedMeeting.stageFirst === 'string') {
-            assignments.stage.alabanza = savedMeeting.stageFirst;
-        }
-        if (typeof savedMeeting.stageSermon === 'string') {
-            assignments.stage.predica = savedMeeting.stageSermon;
-        }
-        assignments.stage.samePerson = Boolean(assignments.stage.alabanza)
-            && assignments.stage.alabanza === assignments.stage.predica;
-
-        return [meeting, assignments];
-    }));
-}
-
 let state = {
     assignments: emptyMeetingAssignments(),
     people: [...PREDEFINED_PEOPLE],
@@ -121,8 +101,12 @@ if (!$('serviceDate').value) {
     $('serviceDate').value = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 }
 let scheduleDirty = false;
-let localTestMode = true;
 let activeRoute = null;
+let routeChangeInProgress = false;
+let savedServices = [];
+let undoToastTimer = null;
+let undoToastRoute = null;
+let actionDialogResolver = null;
 
 const arrivalHour = $('arrivalHour');
 const arrivalMinute = $('arrivalMinute');
@@ -190,8 +174,87 @@ function selectedRoute() {
     return { date: $('serviceDate').value, meeting: meetingKey() };
 }
 
-function canEditSchedule() {
-    return localTestMode;
+function formatServiceDate(fecha) {
+    return new Intl.DateTimeFormat('es-CO', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+    }).format(new Date(`${fecha}T00:00:00`));
+}
+
+function finishActionDialog(value) {
+    if (!actionDialogResolver) return;
+    const resolve = actionDialogResolver;
+    actionDialogResolver = null;
+    $('actionDialog').close();
+    resolve(value);
+}
+
+function showActionDialog(message, choices) {
+    const dialog = $('actionDialog');
+    if (dialog.open) return Promise.resolve(null);
+    $('actionDialogMessage').textContent = message;
+    const actions = $('actionDialogActions');
+    actions.replaceChildren();
+    return new Promise((resolve) => {
+        actionDialogResolver = resolve;
+        choices.forEach((choice) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = `btn ${choice.className || 'secondary'}`;
+            button.textContent = choice.label;
+            if (choice.autofocus) button.autofocus = true;
+            button.addEventListener('click', () => finishActionDialog(choice.value));
+            actions.append(button);
+        });
+        dialog.showModal();
+    });
+}
+
+function confirmAction(message, confirmLabel) {
+    return showActionDialog(message, [
+        { label: 'Cancelar', value: false, autofocus: true },
+        { label: confirmLabel, value: true, className: 'danger' },
+    ]).then((value) => value === true);
+}
+
+function savedServiceMessage(service) {
+    return `Se eliminará la programación del ${formatServiceDate(service.fecha)} · ${getMeetingLabel(service.reunion)} (${service.asignaciones_count} puestos, ${service.tareas_count} tareas)`;
+}
+
+function currentScheduleCounts() {
+    const assignments = state.assignments?.[meetingKey()] || {};
+    const assignmentCount = Object.values(assignments).reduce((count, assignment) =>
+        count + SEGMENTS.filter((segment) => Boolean(assignment?.[segment]?.trim())).length, 0);
+    const taskCount = Array.from($('tasks').querySelectorAll('[data-task-text]'))
+        .filter((input) => input.value.trim()).length;
+    return { assignments: assignmentCount, tasks: taskCount };
+}
+
+function hideUndoToast() {
+    if (undoToastTimer !== null) clearTimeout(undoToastTimer);
+    undoToastTimer = null;
+    undoToastRoute = null;
+    $('undoToast').classList.add('hidden');
+}
+
+function offerUndo(route, message) {
+    hideUndoToast();
+    undoToastRoute = route;
+    $('undoToastMessage').textContent = `${message} Puedes deshacer durante 10 segundos.`;
+    $('undoToast').classList.remove('hidden');
+    undoToastTimer = setTimeout(hideUndoToast, 10_000);
+}
+
+async function undoRouteChange(route) {
+    await deshacerUltimoCambio(route.date, route.meeting);
+    hideUndoToast();
+    await refreshSavedServices();
+    if (routeKey(selectedRoute()) === routeKey(route)) {
+        scheduleDirty = false;
+        await recargar(route);
+        updateSaveStatus('Se deshizo el último cambio.');
+    }
 }
 
 function currentAssignmentConflicts() {
@@ -218,19 +281,10 @@ function updateAssignmentConflictStatus(conflicts = currentAssignmentConflicts()
 }
 
 function updateEditorControls() {
-    const enabled = canEditSchedule();
     const conflicts = currentAssignmentConflicts();
     updateAssignmentConflictStatus(conflicts);
-    document.body.classList.toggle('public-view', !localTestMode);
-    [
-        'arrivalHour', 'arrivalMinute', 'arrivalPeriod', 'dress',
-        'generalNotes', 'saveBtn', 'resetBtn', 'extraTask', 'extraTaskAssignee', 'addTask'
-    ].forEach((id) => { $(id).disabled = !enabled; });
-    $('saveBtn').disabled = !enabled || conflicts.length > 0;
-    document.querySelectorAll('#tasks input').forEach((input) => { input.disabled = !enabled; });
-    $('publishScheduleBtn').classList.add('hidden');
-    $('publishScheduleBtn').disabled = true;
-    $('saveBtn').textContent = enabled ? 'Guardar programación' : 'Revisa las asignaciones';
+    $('saveBtn').disabled = conflicts.length > 0;
+    $('saveBtn').textContent = conflicts.length ? 'Revisa las asignaciones' : 'Guardar programación';
 }
 
 function scheduleRecord(route = selectedRoute()) {
@@ -240,9 +294,11 @@ function scheduleRecord(route = selectedRoute()) {
         { ...(currentAssignments[id] || { alabanza: '', predica: '', samePerson: false }) },
     ]));
     const tasks = Array.from(document.querySelectorAll('#tasks .task')).map((item) => ({
-        text: item.querySelector('[data-task-text]')?.textContent.trim().replace(/\s+/g, ' ') || '',
-        completed: Boolean(item.querySelector('input')?.checked),
-        assignee: item.querySelector('[data-task-assignee]')?.textContent.replace(/^Responsable:\s*/, '').trim() || ''
+        ...readTaskValues({
+            text: item.querySelector('[data-task-text]')?.value || '',
+            responsible: item.querySelector('[data-task-assignee]')?.value || '',
+            done: Boolean(item.querySelector('[data-task-done]')?.checked),
+        }),
     })).filter((item) => item.text);
 
     return {
@@ -257,27 +313,49 @@ function scheduleRecord(route = selectedRoute()) {
 
 function createTaskElement(task) {
     if (!task || typeof task.text !== 'string') return null;
-    const label = document.createElement('label');
-    label.className = 'task';
+    const row = document.createElement('div');
+    row.className = 'task';
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.checked = task.completed === true;
-    checkbox.disabled = !canEditSchedule();
+    checkbox.className = 'task-checkbox';
+    checkbox.dataset.taskDone = 'true';
+    checkbox.setAttribute('aria-label', `Tarea hecha: ${task.text}`);
     checkbox.addEventListener('change', markScheduleDirty);
-    const detail = document.createElement('span');
-    const text = document.createElement('span');
+    const fields = document.createElement('div');
+    fields.className = 'task-fields';
+    const text = document.createElement('input');
+    text.type = 'text';
+    text.maxLength = 255;
+    text.value = task.text;
     text.dataset.taskText = 'true';
-    text.textContent = task.text;
-    detail.append(text);
-    if (typeof task.assignee === 'string' && task.assignee.trim()) {
-        const assignee = document.createElement('small');
-        assignee.className = 'sub task-assignee';
-        assignee.dataset.taskAssignee = 'true';
-        assignee.textContent = `Responsable: ${task.assignee.trim()}`;
-        detail.append(document.createElement('br'), assignee);
-    }
-    label.append(checkbox, detail);
-    return label;
+    text.setAttribute('aria-label', 'Texto de la tarea');
+    text.addEventListener('input', markScheduleDirty);
+    const assignee = document.createElement('input');
+    assignee.type = 'text';
+    assignee.maxLength = 100;
+    assignee.value = typeof task.assignee === 'string' ? task.assignee : '';
+    assignee.dataset.taskAssignee = 'true';
+    assignee.setAttribute('aria-label', 'Responsable de la tarea');
+    assignee.placeholder = 'Responsable (opcional)';
+    assignee.addEventListener('input', markScheduleDirty);
+    fields.append(text, assignee);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn secondary small task-remove';
+    remove.textContent = 'Quitar';
+    remove.addEventListener('click', async () => {
+        await removeTaskAfterConfirmation(
+            text.value,
+            (taskText) => confirmAction(`¿Quitar la tarea "${taskText}"?`, 'Quitar tarea'),
+            () => {
+                row.remove();
+                markScheduleDirty();
+            },
+        );
+    });
+    row.append(checkbox, fields, remove);
+    return row;
 }
 
 function renderTasks(tasks) {
@@ -305,9 +383,67 @@ function updateSaveStatus(message) {
 }
 
 function markScheduleDirty() {
-    if (!canEditSchedule()) return;
     scheduleDirty = true;
-    updateSaveStatus('Cambios sin guardar.');
+    hideUndoToast();
+    updateSaveStatus(unsavedStatus());
+}
+
+window.addEventListener('beforeunload', (event) => {
+    if (!scheduleDirty) return;
+    event.preventDefault();
+    event.returnValue = '';
+});
+
+function renderSavedServices(services) {
+    const list = $('savedServices');
+    list.replaceChildren();
+    if (!services.length) {
+        $('savedServicesStatus').textContent = 'No hay programaciones guardadas en este rango.';
+        return;
+    }
+
+    $('savedServicesStatus').textContent = `${services.length} programaciones guardadas.`;
+    services.forEach((service) => {
+        const row = document.createElement('div');
+        row.className = 'saved-service-row';
+        const select = document.createElement('button');
+        select.type = 'button';
+        select.className = 'saved-service-select';
+        const heading = document.createElement('span');
+        heading.className = 'saved-service-heading';
+        heading.textContent = `${formatServiceDate(service.fecha)} · ${getMeetingLabel(service.reunion)}`;
+        const details = document.createElement('span');
+        details.className = 'saved-service-details';
+        const dress = service.vestimenta || 'Sin vestimenta indicada';
+        details.textContent = `${dress} · ${service.asignaciones_count} puestos · ${service.tareas_count} tareas`;
+        select.append(heading, details);
+        select.addEventListener('click', () => {
+            void selectSavedService(
+                service,
+                (date) => { $('serviceDate').value = date; },
+                (meeting) => { $('meeting').value = meeting; },
+                changeScheduleRoute,
+            );
+        });
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'btn secondary small saved-service-delete';
+        remove.textContent = 'Eliminar';
+        remove.addEventListener('click', () => { void eliminarProgramacionGuardada(service); });
+        row.append(select, remove);
+        list.append(row);
+    });
+}
+
+async function refreshSavedServices() {
+    try {
+        const data = await cargarProgramaciones();
+        savedServices = data.servicios || [];
+        renderSavedServices(savedServices);
+    } catch (error) {
+        $('savedServicesStatus').textContent = `No se pudieron cargar las programaciones: ${error.message}`;
+    }
 }
 
 function apiScheduleRecord(data) {
@@ -369,10 +505,26 @@ async function recargar(route = selectedRoute()) {
         renderMap();
         updateEditorControls();
         updateSaveStatus(data.existe ? 'Programación cargada desde la API.' : 'No hay programación guardada para esta reunión.');
-        $('cloudStatus').textContent = 'Conectado a la API compartida.';
+        await recargarHistorial(route);
     } catch (error) {
         updateSaveStatus(`No se pudo cargar la programación: ${error.message}`);
-        $('cloudStatus').textContent = 'No se pudo conectar a la API.';
+    }
+}
+
+async function recargarHistorial(route = selectedRoute()) {
+    try {
+        const data = await cargarHistorial(route.date, route.meeting);
+        if (routeKey(selectedRoute()) !== routeKey(route)) return;
+        const history = data.historial || [];
+        $('undoBtn').disabled = !history.some(({ detalle }) =>
+            detalle && typeof detalle.existe === 'boolean'
+        );
+        $('historyStatus').textContent = history.length
+            ? `Historial disponible: ${history.length} cambios.`
+            : 'No hay cambios en el historial de esta reunión.';
+    } catch (error) {
+        $('undoBtn').disabled = true;
+        $('historyStatus').textContent = `No se pudo cargar el historial: ${error.message}`;
     }
 }
 
@@ -402,8 +554,14 @@ async function guardarProgramacion() {
     try {
         await guardarServicio(asignaciones, tareas);
         scheduleDirty = false;
-        updateSaveStatus('Programación guardada en la API.');
-        $('cloudStatus').textContent = 'Cambios guardados en la API compartida.';
+        hideUndoToast();
+        const savedAt = new Intl.DateTimeFormat('es-CO', {
+            hour: '2-digit',
+            minute: '2-digit',
+        }).format(new Date());
+        updateSaveStatus(savedStatus(savedAt));
+        await recargarHistorial();
+        await refreshSavedServices();
         return true;
     } catch (error) {
         updateSaveStatus(`No se pudo guardar la programación: ${error.message}`);
@@ -419,24 +577,107 @@ function restoreRoute(route) {
 async function changeScheduleRoute() {
     const nextRoute = selectedRoute();
     if (activeRoute && routeKey(nextRoute) === routeKey(activeRoute)) return;
-
-    if (scheduleDirty) {
-        if (!confirm('Hay cambios sin guardar. ¿Guardar la programación antes de cambiar?')) {
+    if (routeChangeInProgress) return;
+    routeChangeInProgress = true;
+    try {
+        if (scheduleDirty && activeRoute) {
             restoreRoute(activeRoute);
-            return;
+            const decision = await showActionDialog(
+                'Hay cambios sin guardar. ¿Quieres guardarlos antes de cambiar de programación?',
+                [
+                    { label: 'Cancelar', value: 'cancel', autofocus: true },
+                    { label: 'Descartar', value: 'discard' },
+                    { label: 'Guardar', value: 'save', className: 'primary' },
+                ],
+            );
+            const canContinue = await resolvePendingChanges(
+                decision,
+                guardarProgramacion,
+                () => { scheduleDirty = false; },
+            );
+            if (!canContinue) return;
         }
-        restoreRoute(activeRoute);
-        const saved = await guardarProgramacion();
+
+        scheduleDirty = false;
+        activeRoute = nextRoute;
         restoreRoute(nextRoute);
-        if (!saved) {
-            restoreRoute(activeRoute);
-            return;
-        }
+        await recargar(activeRoute);
+    } finally {
+        routeChangeInProgress = false;
     }
+}
 
-    scheduleDirty = false;
-    activeRoute = nextRoute;
-    await recargar(activeRoute);
+async function vaciarAsignacionesActuales() {
+    const route = selectedRoute();
+    const counts = currentScheduleCounts();
+    try {
+        const confirmed = await runConfirmedAction(
+            () => confirmAction(
+                `Se quitarán ${counts.assignments} puestos y ${counts.tasks} tareas de la reunión del ${formatServiceDate(route.date)} · ${getMeetingLabel(route.meeting)}. Se conservarán la fecha, la hora, la vestimenta y los avisos.`,
+                'Vaciar asignaciones',
+            ),
+            async () => {
+                await vaciarAsignaciones();
+                scheduleDirty = false;
+                await recargar(route);
+                await refreshSavedServices();
+                updateSaveStatus('Asignaciones vaciadas.');
+                offerUndo(route, 'Asignaciones vaciadas.');
+            },
+        );
+        if (!confirmed) return;
+    } catch (error) {
+        updateSaveStatus(`No se pudieron vaciar las asignaciones: ${error.message}`);
+    }
+}
+
+async function eliminarProgramacion(route, counts) {
+    const service = {
+        fecha: route.date,
+        reunion: route.meeting,
+        asignaciones_count: counts.assignments,
+        tareas_count: counts.tasks,
+    };
+    try {
+        const confirmed = await runConfirmedAction(
+            () => confirmAction(savedServiceMessage(service), 'Eliminar programación'),
+            async () => {
+                await eliminarServicio(route.date, route.meeting);
+                scheduleDirty = false;
+                if (routeKey(selectedRoute()) === routeKey(route)) await recargar(route);
+                await refreshSavedServices();
+                if (routeKey(selectedRoute()) === routeKey(route)) {
+                    updateSaveStatus('Programación eliminada.');
+                }
+                offerUndo(route, 'Programación eliminada.');
+            },
+        );
+        if (!confirmed) return;
+    } catch (error) {
+        updateSaveStatus(`No se pudo eliminar la programación: ${error.message}`);
+    }
+}
+
+async function eliminarProgramacionGuardada(service) {
+    const route = { date: service.fecha, meeting: service.reunion };
+    try {
+        const confirmed = await runConfirmedAction(
+            () => confirmAction(savedServiceMessage(service), 'Eliminar programación'),
+            async () => {
+                await eliminarServicio(route.date, route.meeting);
+                if (routeKey(selectedRoute()) === routeKey(route)) {
+                    scheduleDirty = false;
+                    await recargar(route);
+                    updateSaveStatus('Programación eliminada.');
+                }
+                await refreshSavedServices();
+                offerUndo(route, 'Programación eliminada.');
+            },
+        );
+        if (!confirmed) return;
+    } catch (error) {
+        updateSaveStatus(`No se pudo eliminar la programación: ${error.message}`);
+    }
 }
 
 function assignmentsFor(key) {
@@ -500,13 +741,11 @@ function renderAssignments() {
                 select.add(new Option(person || 'Sin asignar', person));
             });
             select.value = currentAssignment;
-            select.disabled = !canEditSchedule();
             selectors[segment] = select;
             field.append(label, select);
             controls.appendChild(field);
 
             select.addEventListener('change', () => {
-                if (!canEditSchedule()) return;
                 const assignment = assignments[role.id];
                 assignment[segment] = select.value;
                 if (assignment.samePerson) {
@@ -525,7 +764,6 @@ function renderAssignments() {
         const samePerson = document.createElement('input');
         samePerson.type = 'checkbox';
         samePerson.checked = assignments[role.id].samePerson;
-        samePerson.disabled = !canEditSchedule();
         samePerson.setAttribute('aria-label', `Misma persona en todo el servicio: ${role.name}`);
         const samePersonText = document.createElement('span');
         samePersonText.textContent = 'Misma persona en todo el servicio';
@@ -533,7 +771,6 @@ function renderAssignments() {
         controls.appendChild(samePersonLabel);
 
         samePerson.addEventListener('change', () => {
-            if (!canEditSchedule()) return;
             const assignment = assignments[role.id];
             assignment.samePerson = samePerson.checked;
             if (assignment.samePerson) {
@@ -982,21 +1219,52 @@ $('generalNotes').addEventListener('input', markScheduleDirty);
 
 $('saveBtn').addEventListener('click', guardarProgramacion);
 
-$('resetBtn').addEventListener('click', async () => {
-    if (!confirm('¿Vaciar la programación guardada de esta reunión?')) return;
+$('actionDialog').addEventListener('cancel', (event) => {
+    event.preventDefault();
+    finishActionDialog('cancel');
+});
+
+$('emptyAssignmentsBtn').addEventListener('click', vaciarAsignacionesActuales);
+$('deleteScheduleBtn').addEventListener('click', () =>
+    eliminarProgramacion(selectedRoute(), currentScheduleCounts()));
+
+$('undoBtn').addEventListener('click', async () => {
     try {
-        await vaciarServicio();
-        await recargar();
-        scheduleDirty = false;
-        updateSaveStatus('Programación vaciada.');
+        if (scheduleDirty) {
+            const decision = await showActionDialog(
+                'Hay cambios sin guardar. ¿Quieres guardarlos antes de deshacer?',
+                [
+                    { label: 'Cancelar', value: 'cancel', autofocus: true },
+                    { label: 'Descartar', value: 'discard' },
+                    { label: 'Guardar', value: 'save', className: 'primary' },
+                ],
+            );
+            if (decision === 'cancel' || decision === null) return;
+            if (decision === 'save' && !(await guardarProgramacion())) return;
+            if (decision === 'discard') scheduleDirty = false;
+        }
+        await undoRouteChange(selectedRoute());
     } catch (error) {
-        updateSaveStatus(`No se pudo vaciar la programación: ${error.message}`);
+        updateSaveStatus(`No se pudo deshacer el último cambio: ${error.message}`);
+    }
+});
+
+$('undoRecentBtn').addEventListener('click', async () => {
+    if (!undoToastRoute) return;
+    try {
+        await undoRouteChange(undoToastRoute);
+    } catch (error) {
+        updateSaveStatus(`No se pudo deshacer la eliminación: ${error.message}`);
     }
 });
 
 $('addTask').addEventListener('click', () => {
     const text = $('extraTask').value.trim();
     if (!text) return;
+    if ($('tasks').querySelectorAll('.task').length >= 50) {
+        updateSaveStatus('No se pueden añadir más de 50 tareas por reunión.');
+        return;
+    }
     const task = createTaskElement({
         text,
         completed: false,
@@ -1008,38 +1276,10 @@ $('addTask').addEventListener('click', () => {
     markScheduleDirty();
 });
 
-try {
-    const saved = localStorage.getItem('cmbAvPrototype');
-
-    if (saved) {
-        const d = JSON.parse(saved);
-
-        if (d.state && typeof d.state === 'object') {
-            state = {
-                ...d.state,
-                assignments: cloneAssignments(d.state.assignments),
-                people: [...PREDEFINED_PEOPLE],
-                tasks: Array.isArray(d.state.tasks) ? d.state.tasks : []
-            };
-        }
-        if (d.arrival) setArrivalTime(d.arrival);
-        if (d.dress) $('dress').value = d.dress;
-        if (d.dressColor) currentDressColor = d.dressColor;
-        if (d.notes) $('generalNotes').value = d.notes;
-
-        $('saveStatus').textContent = 'Se cargaron los últimos datos guardados en este navegador.';
-    }
-} catch (error) {
-    console.warn('No se pudo recuperar el borrador local anterior:', error);
-}
-
 renderTasks(state.tasks);
 renderAssignments();
 renderMap();
-document.querySelectorAll('#tasks input').forEach((input) => {
-    input.disabled = !canEditSchedule();
-    input.addEventListener('change', markScheduleDirty);
-});
 activeRoute = selectedRoute();
 updateEditorControls();
 void recargar(activeRoute);
+void refreshSavedServices();

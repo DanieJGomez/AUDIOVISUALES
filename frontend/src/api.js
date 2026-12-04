@@ -1,5 +1,4 @@
 const BASE = import.meta.env.VITE_API_URL || '';
-const TOKEN = import.meta.env.VITE_ADMIN_TOKEN || '';
 const $ = (id) => document.getElementById(id);
 
 function a24h(hour, minute, period) {
@@ -54,23 +53,46 @@ export async function cargarServicio() {
   return leerRespuesta(await fetch(`${BASE}/api/servicio?${params}`));
 }
 
+export async function cargarProgramaciones(desde, hasta) {
+  const params = new URLSearchParams();
+  if (desde) params.set('desde', desde);
+  if (hasta) params.set('hasta', hasta);
+  const queryString = params.toString();
+  const query = queryString ? `?${queryString}` : '';
+  return leerRespuesta(await fetch(`${BASE}/api/servicios${query}`));
+}
+
 export async function guardarServicio(asignaciones, tareas) {
   const response = await fetch(`${BASE}/api/servicio`, {
     method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Admin-Token': TOKEN,
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...leerSelectores(), asignaciones, tareas }),
   });
   return leerRespuesta(response);
 }
 
-export async function vaciarServicio() {
-  const { fecha, reunion } = leerSelectores();
+export async function eliminarServicio(fecha, reunion) {
+  const selected = leerSelectores();
+  fecha = fecha || selected.fecha;
+  reunion = reunion || selected.reunion;
   const params = new URLSearchParams({ fecha, reunion });
   return leerRespuesta(await fetch(`${BASE}/api/servicio?${params}`, {
     method: 'DELETE',
-    headers: { 'X-Admin-Token': TOKEN },
+  }));
+}
+
+export async function vaciarAsignaciones() {
+  return guardarServicio([], []);
+}
+
+export async function cargarHistorial(fecha, reunion) {
+  const params = new URLSearchParams({ fecha, reunion });
+  return leerRespuesta(await fetch(`${BASE}/api/historial?${params}`));
+}
+
+export async function deshacerUltimoCambio(fecha, reunion) {
+  const params = new URLSearchParams({ fecha, reunion });
+  return leerRespuesta(await fetch(`${BASE}/api/historial/deshacer?${params}`, {
+    method: 'POST',
   }));
 }
