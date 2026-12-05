@@ -1,9 +1,8 @@
-DROP DATABASE IF EXISTS cmb_audiovisuales;
-CREATE DATABASE cmb_audiovisuales
+CREATE DATABASE IF NOT EXISTS cmb_audiovisuales
   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE cmb_audiovisuales;
 
-CREATE TABLE servicios (
+CREATE TABLE IF NOT EXISTS servicios (
   id INT AUTO_INCREMENT PRIMARY KEY,
   fecha DATE NOT NULL,
   reunion ENUM('first','second','fasting','worship','vigil') NOT NULL,
@@ -16,7 +15,7 @@ CREATE TABLE servicios (
 
 -- Una fila por puesto y segmento. Misma persona en ambos segmentos = dos filas.
 -- puesto: stage, lyrics, camera1, camera2, photo, mainCamera
-CREATE TABLE asignaciones (
+CREATE TABLE IF NOT EXISTS asignaciones (
   id INT AUTO_INCREMENT PRIMARY KEY,
   servicio_id INT NOT NULL,
   puesto VARCHAR(60) NOT NULL,
@@ -26,7 +25,7 @@ CREATE TABLE asignaciones (
   FOREIGN KEY (servicio_id) REFERENCES servicios(id) ON DELETE CASCADE
 );
 
-CREATE TABLE tareas (
+CREATE TABLE IF NOT EXISTS tareas (
   id INT AUTO_INCREMENT PRIMARY KEY,
   servicio_id INT NOT NULL,
   texto VARCHAR(255) NOT NULL,
@@ -35,7 +34,7 @@ CREATE TABLE tareas (
   FOREIGN KEY (servicio_id) REFERENCES servicios(id) ON DELETE CASCADE
 );
 
-CREATE TABLE historial (
+CREATE TABLE IF NOT EXISTS historial (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   servicio_id INT NULL,
   accion ENUM('guardar','vaciar') NOT NULL,

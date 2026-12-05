@@ -1126,10 +1126,6 @@ function showMarkerDetail() {
             if (p.cone) p.cone.setAttribute('transform', `translate(${p.x} ${p.y}) rotate(${input.value})`);
         });
         controls.append(label, input, value);
-        const hint = document.createElement('p');
-        hint.className = 'camera-hint';
-        hint.textContent = 'Cono esquemático; posición, alcance y ángulo deben calibrarse con el plano real.';
-        controls.appendChild(hint);
         b.appendChild(controls);
     }
 

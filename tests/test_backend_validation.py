@@ -346,21 +346,96 @@ class ApiSecurityTests(unittest.TestCase):
         self.assertEqual(limited.status_code, 429)
         self.assertIsInstance(limited.get_json(), dict)
 
+    def test_reads_allow_300_per_minute_per_forwarded_ip(self):
+        proxy = {
+            "REMOTE_ADDR": "192.0.2.12",
+            "HTTP_X_FORWARDED_FOR": "198.51.100.21",
+            "HTTP_X_FORWARDED_PROTO": "https",
+        }
+        for _ in range(300):
+            response = self.client.get("/api/health", environ_base=proxy)
+            self.assertEqual(response.status_code, 200)
+
+        limited = self.client.get("/api/health", environ_base=proxy)
+        other_visitor = self.client.get(
+            "/api/health",
+            environ_base={
+                **proxy,
+                "HTTP_X_FORWARDED_FOR": "198.51.100.22",
+            },
+        )
+        self.assertEqual(limited.status_code, 429)
+        self.assertEqual(other_visitor.status_code, 200)
+
+    def test_cors_only_allows_configured_origins(self):
+        with patch.dict(os.environ, {
+            "CORS_ALLOWED_ORIGINS": "https://frontend.example",
+        }):
+            allowed = self.client.get(
+                "/api/health",
+                headers={"Origin": "https://frontend.example"},
+            )
+            preflight = self.client.options(
+                "/api/servicio",
+                headers={
+                    "Origin": "https://frontend.example",
+                    "Access-Control-Request-Method": "PUT",
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+            blocked = self.client.get(
+                "/api/health",
+                headers={"Origin": "https://untrusted.example"},
+            )
+        self.assertEqual(
+            allowed.headers.get("Access-Control-Allow-Origin"),
+            "https://frontend.example",
+        )
+        self.assertIn("PUT", preflight.headers.get("Access-Control-Allow-Methods", ""))
+        self.assertEqual(preflight.headers.get("Access-Control-Allow-Headers"), "Content-Type")
+        self.assertIsNone(blocked.headers.get("Access-Control-Allow-Origin"))
+
 
 class DatabaseConfigurationTests(unittest.TestCase):
     def test_database_credentials_are_required_without_defaults(self):
         with patch.dict(os.environ, {}, clear=True):
             with backend_app.app.app_context():
-                with self.assertRaisesRegex(DatabaseConfigurationError, "DB_USER, DB_PASSWORD"):
+                with self.assertRaisesRegex(
+                    DatabaseConfigurationError,
+                    "DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD, DB_DATABASE",
+                ):
                     import database
                     database.get_db()
+
+    def test_database_reads_tidb_connection_variables(self):
+        import database
+
+        with patch.dict(os.environ, {
+            "DB_HOST": "tidb.example",
+            "DB_PORT": "4000",
+            "DB_USERNAME": "audiovisuales",
+            "DB_PASSWORD": "test-password",
+            "DB_DATABASE": "cmb_audiovisuales",
+        }, clear=True):
+            with patch("database.pymysql.connect") as connect:
+                with backend_app.app.app_context():
+                    database.get_db()
+                options = connect.call_args.kwargs
+        self.assertEqual(options["host"], "tidb.example")
+        self.assertEqual(options["port"], 4000)
+        self.assertEqual(options["user"], "audiovisuales")
+        self.assertEqual(options["password"], "test-password")
+        self.assertEqual(options["database"], "cmb_audiovisuales")
 
     def test_database_ssl_passes_the_configured_ca(self):
         import database
 
         with patch.dict(os.environ, {
-            "DB_USER": "audiovisuales",
+            "DB_HOST": "tidb.example",
+            "DB_PORT": "4000",
+            "DB_USERNAME": "audiovisuales",
             "DB_PASSWORD": "test-password",
+            "DB_DATABASE": "cmb_audiovisuales",
             "DB_SSL": "1",
             "DB_SSL_CA": "ca.pem",
         }, clear=True):
@@ -373,8 +448,11 @@ class DatabaseConfigurationTests(unittest.TestCase):
         import database
 
         with patch.dict(os.environ, {
-            "DB_USER": "audiovisuales",
+            "DB_HOST": "tidb.example",
+            "DB_PORT": "4000",
+            "DB_USERNAME": "audiovisuales",
             "DB_PASSWORD": "test-password",
+            "DB_DATABASE": "cmb_audiovisuales",
             "DB_SSL": "1",
         }, clear=True):
             with backend_app.app.app_context():

@@ -15,27 +15,46 @@ class DatabaseConfigurationError(RuntimeError):
 
 def get_db():
     if "db" not in g:
-        user = os.getenv("DB_USER")
+        host = os.getenv("DB_HOST")
+        port_value = os.getenv("DB_PORT")
+        user = os.getenv("DB_USERNAME")
         password = os.getenv("DB_PASSWORD")
+        database = os.getenv("DB_DATABASE")
         missing = [
-            name for name, value in (("DB_USER", user), ("DB_PASSWORD", password))
+            name for name, value in (
+                ("DB_HOST", host),
+                ("DB_PORT", port_value),
+                ("DB_USERNAME", user),
+                ("DB_PASSWORD", password),
+                ("DB_DATABASE", database),
+            )
             if not value
         ]
         if missing:
             raise DatabaseConfigurationError(
                 f"Falta configurar las variables requeridas: {', '.join(missing)}."
             )
+        try:
+            port = int(port_value)
+        except ValueError as error:
+            raise DatabaseConfigurationError("DB_PORT debe ser un puerto válido.") from error
+        if not 1 <= port <= 65535:
+            raise DatabaseConfigurationError("DB_PORT debe estar entre 1 y 65535.")
+
         connection_options = {
-            "host": os.getenv("DB_HOST", "localhost"),
-            "port": int(os.getenv("DB_PORT", "3306")),
+            "host": host,
+            "port": port,
             "user": user,
             "password": password,
-            "database": os.getenv("DB_NAME", "cmb_audiovisuales"),
+            "database": database,
             "charset": "utf8mb4",
             "cursorclass": DictCursor,
             "autocommit": False,
         }
-        if os.getenv("DB_SSL") == "1":
+        ssl_mode = os.getenv("DB_SSL", "0")
+        if ssl_mode not in {"0", "1"}:
+            raise DatabaseConfigurationError("DB_SSL debe ser 0 o 1.")
+        if ssl_mode == "1":
             ssl_ca = os.getenv("DB_SSL_CA")
             if not ssl_ca:
                 raise DatabaseConfigurationError(

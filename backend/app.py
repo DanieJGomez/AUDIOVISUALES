@@ -7,6 +7,7 @@ import pymysql
 from flask import Flask, g, jsonify, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from database import (
     DatabaseConfigurationError,
@@ -19,12 +20,13 @@ from database import (
 
 
 app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 app.teardown_appcontext(close_db)
 limiter = Limiter(
     get_remote_address,
     app=app,
-    default_limits=["120 per minute"],
+    default_limits=["300 per minute"],
     storage_uri=os.getenv("RATELIMIT_STORAGE_URI", "memory://"),
 )
 
@@ -229,17 +231,28 @@ def add_security_headers(response):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    origin = request.headers.get("Origin")
+    allowed_origins = {
+        value.strip().rstrip("/")
+        for value in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",")
+        if value.strip()
+    }
+    if origin and origin.rstrip("/") in allowed_origins:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        response.headers.add("Vary", "Origin")
     return response
 
 
 @app.get("/api/health")
-@limiter.limit("120 per minute")
+@limiter.limit("300 per minute")
 def health():
     return jsonify({"ok": True})
 
 
 @app.get("/api/servicio")
-@limiter.limit("120 per minute")
+@limiter.limit("300 per minute")
 def get_service():
     fecha = request.args.get("fecha")
     reunion = request.args.get("reunion")
@@ -281,7 +294,7 @@ def get_service():
 
 
 @app.get("/api/servicios")
-@limiter.limit("120 per minute")
+@limiter.limit("300 per minute")
 def list_services():
     date_range = service_date_range(
         request.args.get("desde"),
@@ -375,7 +388,7 @@ def delete_service():
 
 
 @app.get("/api/historial")
-@limiter.limit("120 per minute")
+@limiter.limit("300 per minute")
 def get_history():
     fecha = request.args.get("fecha")
     reunion = request.args.get("reunion")
