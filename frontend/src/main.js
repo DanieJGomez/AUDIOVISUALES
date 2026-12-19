@@ -30,6 +30,24 @@ import {
     normalizeAngle,
 } from './camera-orientation.js';
 
+const AYUDAS_LINKS = {
+    manual: {
+        icon: 'document',
+        label: 'Manual de Audiovisuales (Google Docs)',
+        url: 'https://docs.google.com/document/d/1Ad2edz_M-_D7MZ8PMvnlmxwcSZ5WOdVbfioypBDmheU/edit?usp=sharing',
+    },
+    youtubeMusic: {
+        icon: 'play',
+        label: 'Playlist en YouTube Music',
+        url: 'https://music.youtube.com/playlist?list=PLAlkt6V6ovpDofyKl8SnbAlQlmGPidfOW&si=a1_F6uoOXFXKcxTi&drli=1',
+    },
+    spotify: {
+        icon: 'audio',
+        label: 'Playlist en Spotify',
+        url: 'https://open.spotify.com/playlist/5MjtkcwbNQbVpFLhEkyuBk?si=64c6374ed01a4467',
+    },
+};
+
 const roles = [
     {
         id: 'mainCamera',
@@ -96,6 +114,75 @@ let state = {
 };
 
 const $ = id => document.getElementById(id);
+const ayudasLinks = $('ayudasLinks');
+function createHelpIcon(type) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'help-icon');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+
+    const append = (tag, attributes) => {
+        const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        Object.entries(attributes).forEach(([name, value]) => element.setAttribute(name, value));
+        svg.append(element);
+    };
+
+    if (type === 'document') {
+        append('path', {
+            d: 'M6 3.75h8l4 4v12.5H6zM14 3.75v4h4M9 12h6M9 15h6',
+            fill: 'none',
+            stroke: 'currentColor',
+            'stroke-width': '1.8',
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+        });
+    } else if (type === 'play') {
+        append('circle', {
+            cx: '12',
+            cy: '12',
+            r: '9',
+            fill: 'none',
+            stroke: 'currentColor',
+            'stroke-width': '1.8',
+        });
+        append('path', {
+            d: 'm10 8.5 6 3.5-6 3.5z',
+            fill: 'currentColor',
+        });
+    } else if (type === 'audio') {
+        append('circle', {
+            cx: '12',
+            cy: '12',
+            r: '9',
+            fill: 'currentColor',
+        });
+        append('path', {
+            d: 'M7.5 9.2c3.1-1 6.7-.7 9.2.7M8.2 12c2.6-.7 5.2-.4 7.3.6M8.8 14.6c2-.5 3.8-.2 5.3.5',
+            fill: 'none',
+            stroke: 'var(--paper)',
+            'stroke-width': '1.4',
+            'stroke-linecap': 'round',
+        });
+    } else {
+        throw new Error(`Icono de ayuda desconocido: ${type}`);
+    }
+
+    return svg;
+}
+
+Object.values(AYUDAS_LINKS).forEach(({ icon, label, url }) => {
+    const link = document.createElement('a');
+    link.className = 'help-link';
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    const text = document.createElement('span');
+    text.textContent = label;
+    link.append(createHelpIcon(icon), text);
+    ayudasLinks.append(link);
+});
+
 if (!$('serviceDate').value) {
     const today = new Date();
     $('serviceDate').value = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;

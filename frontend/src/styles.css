@@ -3,7 +3,7 @@
   --ink:#1c2924;
   --muted:#69766f;
   --line:#dce3de;
-  --green:#163326;
+  --green:#113626;
   --soft:#e7eee9;
   --accent:#d8a34a;
   --shadow:0 8px 24px #1733260b;
@@ -362,6 +362,28 @@ align-self:start;
 display:grid;
 gap:8px;
 }
+.help-links{
+display:grid;
+grid-template-columns:repeat(3,minmax(0,1fr));
+gap:8px;
+}
+.help-link{
+display:flex;
+align-items:center;
+gap:10px;
+padding:10px 12px;
+border:1px solid var(--line);
+border-radius:10px;
+background:var(--paper);
+color:var(--green);
+font-weight:700;
+text-decoration:none;
+}
+.help-icon{
+width:24px;
+height:24px;
+flex:0 0 24px;
+}
 .saved-service-row{
 display:flex;
 align-items:stretch;
@@ -476,8 +498,10 @@ padding:8px 0;
 @media(max-width:760px)
 {
 .layout{grid-template-columns:1fr}.wrap{padding:12px}.top{padding:20px 16px}
+.tabs{flex-wrap:wrap}
 .cardhead{padding:15px}
 .cardbody{padding:14px}.map{min-height:320px}
+.help-links{grid-template-columns:1fr}
 .assign{grid-template-columns:10px minmax(70px,.8fr) minmax(100px,1fr);gap:6px;padding:8px}
 .calendar-nav .btn{min-height:44px;padding:9px 7px}
 .zoom .btn{min-width:44px;min-height:44px}

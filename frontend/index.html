@@ -25,7 +25,9 @@
     <button class="tab active" data-tab="schedule">Programación</button>
     <button class="tab" data-tab="mapview">Mapa audiovisual</button>
     <button class="tab" id="tasksTab" data-tab="tasksview">Tareas</button>
+    <button class="tab" data-tab="helpview">Ayudas</button>
 </div>
+
 <section id="schedule" class="tabpage">
 <div class="layout">
 <div class="card">
@@ -36,9 +38,9 @@
                 <label for="serviceDate">Fecha del culto</label>
                 <input id="serviceDate" type="date" value="">
                 <div class="calendar-nav" aria-label="Navegar por fechas">
-                    <button class="btn secondary small" id="previousDayBtn" type="button" aria-label="Dia anterior">&lsaquo; Anterior</button>
+                    <button class="btn secondary small" id="previousDayBtn" type="button" aria-label="Dia anterior">Anterior</button>
                     <button class="btn secondary small" id="todayBtn" type="button">Hoy</button>
-                    <button class="btn secondary small" id="nextDayBtn" type="button" aria-label="Dia siguiente">Siguiente &rsaquo;</button>
+                    <button class="btn secondary small" id="nextDayBtn" type="button" aria-label="Dia siguiente">Siguiente</button>
                 </div>
             </div>
      <div class="field">
@@ -303,6 +305,17 @@
         </div>
     </div>
 </div>
+</section>
+<section id="helpview" class="tabpage hidden">
+    <div class="card">
+        <div class="cardhead">
+            <h2>Ayudas</h2>
+            <span class="sub">Guía para personas nuevas en el ministerio</span>
+        </div>
+        <div class="cardbody">
+            <div id="ayudasLinks" class="help-links"></div>
+        </div>
+    </div>
 </section>
 <div id="undoToast" class="undo-toast hidden" role="status" aria-live="polite">
     <span id="undoToastMessage"></span>
